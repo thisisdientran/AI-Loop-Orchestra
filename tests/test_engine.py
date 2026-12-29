@@ -270,6 +270,7 @@ class LoopEngineTests(unittest.TestCase):
             tester = "python3 -c \"pass\""
             state = LoopEngine(repo, planner, developer, reviewer, tester, max_iterations=1, max_runtime_seconds=30).run()
             self.assertEqual(state.status, "accepted")
+            self.assertIsInstance(state.terminal_reason, str)
 
 
 if __name__ == "__main__":

@@ -7,7 +7,11 @@ open the resulting pull request.
 ## Desktop app development
 
 Prerequisites: Node.js and npm, the Rust toolchain required by Tauri, Python 3.11+,
-and the Codex CLI on `PATH` for the default loop commands.
+and the Codex CLI. Before starting the Loop desktop app, install the Codex CLI,
+make sure it is available on `PATH`, and authenticate it with your Codex account.
+The desktop bridge invokes Codex to perform the loop's planning, development, and
+review steps, so the app requires authenticated Codex access for its default role
+commands.
 
 ```sh
 cd app

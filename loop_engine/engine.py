@@ -252,6 +252,11 @@ class LoopEngine:
                 accepted = str(review_decision).lower() in {"accept", "accepted", "approve", "approved"}
                 self._event("reviewing", "accepted" if accepted else "rejected", review=review, duration_seconds=duration)
                 if accepted:
+                    findings = review.get("findings", review.get("summary", "review completed"))
+                    if not isinstance(findings, str):
+                        findings = review.get("summary", "review completed")
+                    if not isinstance(findings, str):
+                        findings = "review completed"
                     if self.deliver_changes:
                         self._event("delivery", "started", dry_run=self.delivery_dry_run)
                         delivery = deliver(
@@ -259,7 +264,7 @@ class LoopEngine:
                             self.run_id,
                             self.state.task["title"] if self.state.task else "accepted loop changes",
                             "Accepted by the V0 loop.\n\n"
-                            f"Run: {self.run_id}\n\nReviewer findings:\n{review.get('findings', 'accepted')}",
+                            f"Run: {self.run_id}\n\nReviewer findings:\n{findings}",
                             self.deadline,
                             base_branch=self.base_branch,
                             dry_run=self.delivery_dry_run,
@@ -268,7 +273,7 @@ class LoopEngine:
                         delivery_event.pop("status", None)
                         self._event("delivery", delivery["status"], **delivery_event)
                         return self._stop(delivery["status"], delivery.get("pr_url", "delivery dry run complete"))
-                    return self._stop("accepted", review.get("findings", "review completed"))
+                    return self._stop("accepted", findings)
                 last_review = json.dumps(review)
                 continue
             return self._stop("max_iterations", f"maximum iterations reached ({self.max_iterations})")
