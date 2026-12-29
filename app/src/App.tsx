@@ -12,7 +12,7 @@ export default function App() {
   const [goal, setGoal] = useState("");
   const [iterations, setIterations] = useState(2);
   const [runtime, setRuntime] = useState(180);
-  const [deliver, setDeliver] = useState(true);
+  const [deliver, setDeliver] = useState(false);
   const [running, setRunning] = useState(false);
   const [events, setEvents] = useState<LoopEvent[]>([]);
   const [result, setResult] = useState<LoopState | null>(null);

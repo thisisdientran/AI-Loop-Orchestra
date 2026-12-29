@@ -5,7 +5,7 @@ import shlex
 from pathlib import Path
 
 
-FORBIDDEN_GIT = {"push", "merge", "reset", "clean", "rebase", "checkout"}
+FORBIDDEN_GIT = {"push", "commit", "merge", "reset", "clean", "rebase", "checkout"}
 FORBIDDEN = re.compile(
     r"(?:^|\s)(?:(?:terraform|pulumi|kubectl|helm)\s+(?:apply|destroy|delete)|"
     r"(?:deploy|release)\b)",
