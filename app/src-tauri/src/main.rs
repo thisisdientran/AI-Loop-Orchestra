@@ -32,6 +32,10 @@ fn start_loop(app: AppHandle, request: LoopRequest) -> Result<(), String> {
 
     std::thread::spawn(move || {
         let engine_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        // Finder-launched apps do not inherit the Homebrew PATH that Terminal has.
+        // Codex uses Node internally, so expose the standard Mac tool locations.
+        let inherited_path = std::env::var("PATH").unwrap_or_default();
+        let app_path = format!("/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:{inherited_path}");
         let payload = serde_json::to_string(&serde_json::json!({
             "repo": request.repo,
             "goal": request.goal,
@@ -44,6 +48,7 @@ fn start_loop(app: AppHandle, request: LoopRequest) -> Result<(), String> {
             .args(["-m", "loop_engine.bridge"])
             .current_dir(&repo)
             .env("PYTHONPATH", engine_root)
+            .env("PATH", app_path)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
