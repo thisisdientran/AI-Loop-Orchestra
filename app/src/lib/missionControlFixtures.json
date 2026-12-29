@@ -1,0 +1,64 @@
+{
+  "planning": {
+    "phase": "planning",
+    "status": "started",
+    "tasks": [],
+    "active_work": { "phase": "planning", "agent_id": "planner", "task_id": null },
+    "agents": [{ "id": "planner", "status": "working" }],
+    "discoveries": [],
+    "blockers": [],
+    "changes": [],
+    "review_results": []
+  },
+  "delegating": {
+    "phase": "development",
+    "status": "started",
+    "tasks": [
+      { "id": "UI-1", "status": "in_progress", "assigned_specialist": "ui-specialist", "attempts": 1 },
+      { "id": "TEST-1", "status": "pending", "assigned_specialist": "tester", "attempts": 0 }
+    ],
+    "active_work": { "phase": "development", "agent_id": "ui-specialist", "task_id": "UI-1" },
+    "agents": [{ "id": "ui-specialist", "status": "working" }],
+    "discoveries": [{ "message": "Existing bridge contract is structured", "task_id": "UI-1" }],
+    "blockers": [],
+    "changes": [{ "path": "app/src/App.tsx", "task_id": "UI-1" }],
+    "review_results": []
+  },
+  "adapting": {
+    "phase": "coordination",
+    "status": "follow_up_created",
+    "tasks": [
+      { "id": "CORE-1", "status": "completed", "assigned_specialist": "backend", "attempts": 1 },
+      { "id": "FOLLOWUP-001", "status": "pending", "assigned_specialist": "developer", "attempts": 0 }
+    ],
+    "active_work": null,
+    "agents": [{ "id": "reviewer", "status": "failed" }],
+    "discoveries": [],
+    "blockers": [{ "message": "Reviewer requested an accessibility fix", "task_id": null }],
+    "changes": [{ "path": "loop_engine/engine.py", "task_id": "CORE-1" }],
+    "review_results": [{ "decision": "rejected", "findings": "Add keyboard focus" }]
+  },
+  "blocked": {
+    "phase": "development",
+    "status": "blocked",
+    "tasks": [{ "id": "SAFE-1", "status": "in_progress", "assigned_specialist": "developer", "attempts": 1 }],
+    "active_work": null,
+    "agents": [{ "id": "developer", "status": "failed" }],
+    "discoveries": [],
+    "blockers": [{ "message": "Protected secret path", "task_id": "SAFE-1" }],
+    "changes": [],
+    "review_results": []
+  },
+  "awaiting_approval": {
+    "phase": "delivery",
+    "status": "awaiting_approval",
+    "tasks": [{ "id": "SHIP-1", "status": "completed", "assigned_specialist": "developer", "attempts": 1 }],
+    "active_work": null,
+    "agents": [{ "id": "reviewer", "status": "idle" }],
+    "discoveries": [{ "message": "All criteria verified", "task_id": "SHIP-1" }],
+    "blockers": [],
+    "changes": [{ "path": "README.md", "task_id": "SHIP-1" }],
+    "review_results": [{ "decision": "accepted", "findings": "Ready for human review" }],
+    "pr_url": "https://github.example/pull/73"
+  }
+}

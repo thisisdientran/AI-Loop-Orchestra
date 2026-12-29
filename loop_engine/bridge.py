@@ -49,6 +49,10 @@ def main() -> int:
             base_branch=request.get("base_branch"),
             goal=str(request.get("goal", "")),
             event_callback=on_event,
+            specialist_commands={
+                role: command(codex, "workspace-write")
+                for role in ("backend", "frontend", "ui", "ui-specialist", "research", "qa", "docs", "security")
+            },
         )
         state = engine.run()
         emit("complete", state=state.to_dict())

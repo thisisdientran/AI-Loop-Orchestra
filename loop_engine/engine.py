@@ -1,18 +1,32 @@
 from __future__ import annotations
 
 import json
+import copy
 import re
 import subprocess
 import time
 import uuid
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from .models import RunState, Task
+from .models import Mission, RunState, SpecialistAgent, Task
 from .runner import CommandRunner, run_check
 from .safety import SafetyError, validate_paths
-from .delivery import DeliveryError, deliver
+from .delivery import DeliveryError, build_pr_body, deliver
+
+
+SPECIALIST_FOCUS = {
+    "backend": "Focus on APIs, data models, integrations, and server/runtime behavior.",
+    "frontend": "Focus on user-facing flows, components, accessibility, and client behavior.",
+    "ui": "Focus on visual hierarchy, interaction design, and polished user experience.",
+    "ui-specialist": "Focus on visual hierarchy, interaction design, and polished user experience.",
+    "research": "Inspect the product and repository, gather evidence, and identify the smallest sound implementation path.",
+    "qa": "Focus on test coverage, reproducible checks, edge cases, and regression prevention.",
+    "security": "Focus on safety boundaries, secrets, permissions, and secure failure behavior.",
+    "docs": "Focus on accurate, concise user and developer documentation.",
+}
 
 
 def now() -> str:
@@ -42,30 +56,74 @@ def json_from_text(text: str, preferred_key: str | None = None) -> dict[str, Any
     raise ValueError("role did not return a JSON object")
 
 
-def task_from_plan(plan: dict[str, Any]) -> Task:
+def _string_list(value: Any, field_name: str) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
+        raise ValueError(f"planner {field_name} must be a list of non-empty strings")
+    return [item.strip() for item in value]
+
+
+def task_from_plan(plan: dict[str, Any], index: int = 0) -> Task:
     title = plan.get("title")
     description = plan.get("description", "")
-    criteria = plan.get("acceptance_criteria", [])
+    criteria = _string_list(plan.get("acceptance_criteria", []), "acceptance_criteria")
     if not isinstance(title, str) or not title.strip():
         raise ValueError("planner response requires a non-empty string title")
     if not isinstance(description, str):
         raise ValueError("planner description must be a string")
-    if not isinstance(criteria, list) or not all(isinstance(item, str) for item in criteria):
-        raise ValueError("planner acceptance_criteria must be a list of strings")
-    return Task(title.strip(), description, criteria)
+    raw_id = plan.get("id", plan.get("task_id", ""))
+    if raw_id is not None and not isinstance(raw_id, str):
+        raise ValueError("planner task id must be a string")
+    task_id = raw_id.strip() if raw_id else f"TASK-{index + 1:03d}"
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", task_id):
+        raise ValueError("planner task id contains unsupported characters")
+    priority = plan.get("priority", index + 1)
+    if isinstance(priority, bool) or not isinstance(priority, int) or priority < 0:
+        raise ValueError("planner task priority must be a non-negative integer")
+    dependencies = _string_list(plan.get("dependencies", plan.get("depends_on", [])), "dependencies")
+    specialist = plan.get("assigned_specialist", plan.get("specialist", "developer"))
+    if not isinstance(specialist, str) or not specialist.strip():
+        raise ValueError("planner assigned_specialist must be a non-empty string")
+    return Task(
+        title.strip(), description, criteria, id=task_id, priority=priority,
+        dependencies=dependencies, assigned_specialist=specialist.strip(),
+    )
 
 
 def tasks_from_plan(plan: dict[str, Any]) -> list[Task]:
     raw_tasks = plan.get("tasks")
     if raw_tasks is None:
-        return [task_from_plan(plan)]
+        raw_tasks = [plan]
     if not isinstance(raw_tasks, list) or not raw_tasks:
         raise ValueError("planner tasks must be a non-empty list")
     if len(raw_tasks) > 10:
         raise ValueError("planner returned too many tasks; maximum is 10")
     if not all(isinstance(item, dict) for item in raw_tasks):
         raise ValueError("planner tasks must contain objects")
-    return [task_from_plan(item) for item in raw_tasks]
+    tasks = [task_from_plan(item, index) for index, item in enumerate(raw_tasks)]
+    task_ids = [task.id for task in tasks]
+    if len(set(task_ids)) != len(task_ids):
+        raise ValueError("planner task ids must be unique")
+    known_ids = set(task_ids)
+    for task in tasks:
+        unknown = [dependency for dependency in task.dependencies if dependency not in known_ids]
+        if unknown:
+            raise ValueError(f"planner task {task.id} has unknown dependencies: {', '.join(unknown)}")
+        if task.id in task.dependencies:
+            raise ValueError(f"planner task {task.id} cannot depend on itself")
+    ordered: list[Task] = []
+    remaining = list(tasks)
+    completed: set[str] = set()
+    while remaining:
+        ready = [task for task in remaining if set(task.dependencies) <= completed]
+        if not ready:
+            raise ValueError("planner task dependencies contain a cycle")
+        next_task = min(ready, key=lambda task: (task.priority, task_ids.index(task.id)))
+        ordered.append(next_task)
+        completed.add(next_task.id)
+        remaining.remove(next_task)
+    return ordered
 
 
 class LoopEngine:
@@ -84,6 +142,7 @@ class LoopEngine:
         base_branch: str | None = None,
         goal: str = "",
         event_callback: Callable[[dict[str, Any]], None] | None = None,
+        specialist_commands: dict[str, str] | None = None,
     ):
         if max_iterations <= 0:
             raise ValueError("max_iterations must be greater than zero")
@@ -101,9 +160,17 @@ class LoopEngine:
         self.base_branch = base_branch
         self.goal = goal.strip()
         self.event_callback = event_callback
+        self.specialist_commands = dict(specialist_commands or {})
         self.run_id = run_id or datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:8]
         self.run_dir = self.repo / ".loop" / "runs" / self.run_id
         self.state = RunState(self.run_id, now())
+        self.state.mission = asdict(Mission(self.goal, self.state.started_at, self.goal))
+        self.state.agents = [
+            asdict(SpecialistAgent("planner", "planner", "Planner")),
+            asdict(SpecialistAgent("developer", "developer", "Developer")),
+            asdict(SpecialistAgent("tester", "tester", "Tester")),
+            asdict(SpecialistAgent("reviewer", "reviewer", "Reviewer")),
+        ]
         self.deadline = time.monotonic() + max_runtime_seconds
         self.runner = CommandRunner(self.repo, self.deadline)
         self.run_dir.mkdir(parents=True, exist_ok=False)
@@ -116,7 +183,30 @@ class LoopEngine:
 
     def _event(self, phase: str, status: str, **data: Any) -> None:
         self.state.phase = phase
-        event = {"at": now(), "phase": phase, "status": status, **data}
+        event = {
+            "id": f"EVT-{len(self.state.events) + 1:04d}",
+            "at": now(),
+            "type": f"{phase}.{status}",
+            "phase": phase,
+            "status": status,
+            **data,
+        }
+        if self.state.active_work:
+            event.setdefault("task_id", self.state.active_work.get("task_id"))
+            event.setdefault("agent_id", self.state.active_work.get("agent_id"))
+        event["progress"] = self._progress()
+        # Keep the desktop bridge structured and self-contained. The UI can render
+        # the current mission without scraping role output or waiting for completion.
+        event["snapshot"] = copy.deepcopy({
+            "mission": self.state.mission,
+            "tasks": self.state.tasks,
+            "active_work": self.state.active_work,
+            "agents": self.state.agents,
+            "discoveries": self.state.discoveries,
+            "blockers": self.state.blockers,
+            "changes": self.state.changes,
+            "review_results": self.state.review_results,
+        })
         self.state.events.append(event)
         self._save()
         if self.event_callback:
@@ -126,6 +216,113 @@ class LoopEngine:
         self.state.context.update(context)
         self._save()
 
+    def _progress(self) -> dict[str, int]:
+        completed = sum(task.get("status") == "completed" for task in self.state.tasks)
+        return {"completed_tasks": completed, "total_tasks": len(self.state.tasks), "iteration": self.state.iteration}
+
+    def _agent(self, agent_id: str) -> dict[str, Any]:
+        for agent in self.state.agents:
+            if agent["id"] == agent_id:
+                return agent
+        agent = asdict(SpecialistAgent(agent_id, "specialist", agent_id.replace("-", " ").title()))
+        self.state.agents.append(agent)
+        return agent
+
+    def _set_agent(self, agent_id: str, status: str, task_id: str | None = None) -> None:
+        agent = self._agent(agent_id)
+        agent["status"] = status
+        agent["current_task_id"] = task_id
+        agent["last_activity"] = now()
+
+    def _start_work(self, phase: str, agent_id: str, task: dict[str, Any] | None = None) -> None:
+        task_id = task.get("id") if task else None
+        self._set_agent(agent_id, "working", task_id)
+        self.state.active_work = {"phase": phase, "agent_id": agent_id, "task_id": task_id, "started_at": now()}
+
+    def _end_work(self, agent_id: str, status: str = "idle") -> None:
+        self._set_agent(agent_id, status)
+        self.state.active_work = None
+
+    def _record_changes(self, task: dict[str, Any]) -> None:
+        paths = self._changed_paths()
+        task["changed_files"] = sorted(set(task.get("changed_files", [])) | set(paths))
+        known = {change["path"] for change in self.state.changes}
+        for path in paths:
+            if path not in known:
+                self.state.changes.append({"path": path, "task_id": task.get("id"), "detected_at": now()})
+
+    def _record_agent_metadata(self, output: str, task: dict[str, Any], agent_id: str) -> None:
+        try:
+            response = json_from_text(output)
+        except ValueError:
+            return
+        for field_name, target in (("discoveries", self.state.discoveries), ("blockers", self.state.blockers)):
+            values = response.get(field_name, [])
+            if not isinstance(values, list):
+                continue
+            for value in values:
+                if isinstance(value, str) and value.strip():
+                    item = {"message": value.strip(), "task_id": task.get("id"), "agent_id": agent_id, "at": now()}
+                    target.append(item)
+                    task.setdefault(field_name, []).append(value.strip())
+
+    def _ready_tasks(self) -> list[dict[str, Any]]:
+        completed = {task["id"] for task in self.state.tasks if task.get("status") == "completed"}
+        ready = [
+            task for task in self.state.tasks
+            if task.get("status") == "pending" and set(task.get("dependencies", [])) <= completed
+        ]
+        positions = {task["id"]: index for index, task in enumerate(self.state.tasks)}
+        return sorted(ready, key=lambda task: (task.get("priority", 0), positions[task["id"]]))
+
+    def _select_ready_task(self) -> dict[str, Any] | None:
+        ready = self._ready_tasks()
+        if not ready:
+            return None
+        task = ready[0]
+        self.state.current_task_index = self.state.tasks.index(task)
+        return task
+
+    def _reprioritize_task(self, task: dict[str, Any], reason: str, source: str) -> None:
+        old_priority = task.get("priority", 0)
+        pending_priorities = [
+            candidate.get("priority", 0) for candidate in self.state.tasks
+            if candidate.get("status") == "pending" and candidate is not task
+        ]
+        task["priority"] = min([old_priority, *pending_priorities], default=old_priority) - 1
+        task["status"] = "pending"
+        self._event(
+            "coordination", "reprioritized", task_id=task["id"], source=source,
+            reason=reason, old_priority=old_priority, new_priority=task["priority"],
+            ready_task_ids=[candidate["id"] for candidate in self._ready_tasks()],
+        )
+
+    def _create_follow_up(
+        self, title: str, description: str, source: str,
+        specialist: str = "developer", acceptance_criteria: list[str] | None = None,
+    ) -> dict[str, Any]:
+        sequence = 1
+        existing_ids = {task["id"] for task in self.state.tasks}
+        while f"FOLLOWUP-{sequence:03d}" in existing_ids:
+            sequence += 1
+        priorities = [task.get("priority", 0) for task in self.state.tasks]
+        task = Task(
+            title=title,
+            description=description,
+            acceptance_criteria=acceptance_criteria or ["Resolve the reported finding without regressing completed work."],
+            id=f"FOLLOWUP-{sequence:03d}",
+            priority=min(priorities, default=0) - 1,
+            dependencies=[task["id"] for task in self.state.tasks if task.get("status") == "completed"],
+            assigned_specialist=specialist,
+        ).to_dict()
+        self.state.tasks.append(task)
+        self._agent(specialist)
+        self._event(
+            "coordination", "follow_up_created", task=task, task_id=task["id"], source=source,
+            ready_task_ids=[candidate["id"] for candidate in self._ready_tasks()],
+        )
+        return task
+
     def _prompt(self, role: str, context: dict[str, Any]) -> str:
         return (
             f"You are the {role} in a small repository self-development loop.\n"
@@ -134,6 +331,12 @@ class LoopEngine:
             "modify secrets, or make destructive changes.\n"
             "Return exactly one JSON object and no markdown.\n\n"
             + json.dumps(context, indent=2)
+        )
+
+    def _command_for_specialist(self, specialist: str) -> str:
+        return self.specialist_commands.get(
+            specialist,
+            self.specialist_commands.get("default", self.developer_command),
         )
 
     def _git(self, *args: str) -> str:
@@ -199,6 +402,34 @@ class LoopEngine:
     def _finish(self, status: str, reason: str) -> None:
         self.state.status = status
         self.state.terminal_reason = reason
+        self.state.active_work = None
+        for agent in self.state.agents:
+            if agent["status"] == "working":
+                agent["status"] = "idle"
+                agent["current_task_id"] = None
+        changed_paths = self._changed_paths()
+        completed_ids = [task["id"] for task in self.state.tasks if task.get("status") == "completed"]
+        incomplete_ids = [task["id"] for task in self.state.tasks if task.get("status") != "completed"]
+        accepted = status in {"accepted", "awaiting_approval", "dry_run"}
+        criteria_comparison = [
+            {"task_id": task["id"], "criterion": criterion, "met": accepted and task.get("status") == "completed"}
+            for task in self.state.tasks
+            for criterion in task.get("acceptance_criteria", [])
+        ]
+        self.state.final_outcome = {
+            "status": status,
+            "summary": reason,
+            "original_request": self.state.mission.get("original_request", self.goal),
+            "request_satisfied": accepted and not incomplete_ids,
+            "completed_task_ids": completed_ids,
+            "incomplete_task_ids": incomplete_ids,
+            "acceptance_criteria": criteria_comparison,
+            "changed_files": changed_paths,
+            "review": self.state.review_results[-1] if self.state.review_results else None,
+            "delivery": self.state.context.get("delivery"),
+            "pr_url": (self.state.context.get("delivery") or {}).get("pr_url"),
+            "finished_at": now(),
+        }
         self._save()
         report = {
             "run_id": self.state.run_id,
@@ -206,53 +437,126 @@ class LoopEngine:
             "reason": reason,
             "started_at": self.state.started_at,
             "finished_at": now(),
+            "mission": self.state.mission,
             "task": self.state.task,
+            "tasks": self.state.tasks,
             "iterations": self.state.iteration,
             "events": self.state.events,
-            "changed_paths": self._changed_paths(),
+            "agents": self.state.agents,
+            "discoveries": self.state.discoveries,
+            "blockers": self.state.blockers,
+            "changes": self.state.changes,
+            "review_results": self.state.review_results,
+            "final_outcome": self.state.final_outcome,
+            "changed_paths": changed_paths,
         }
         self.run_dir.joinpath("report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         lines = [f"# Loop run {self.run_id}", "", f"- Status: **{status}**", f"- Reason: {reason}", f"- Iterations: {self.state.iteration}", ""]
-        if self.state.task:
-            lines += [f"## Task\n\n{self.state.task.get('title', '')}\n", self.state.task.get("description", ""), ""]
+        if self.state.mission:
+            lines += ["## Original mission", "", self.state.mission.get("original_request", ""), ""]
+        if self.state.tasks:
+            lines += ["## Backlog", ""]
+            lines += [f"- [{task.get('status', 'pending')}] {task.get('id', '')}: {task.get('title', '')}" for task in self.state.tasks]
+            lines.append("")
         lines += ["## Changed paths\n", *[f"- `{path}`" for path in report["changed_paths"]], "", "## Event summary\n"]
         lines += [f"- {event['phase']}: {event['status']}" for event in self.state.events]
         self.run_dir.joinpath("report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
+    def _delivery_handoff(self) -> tuple[str, str]:
+        completed_ids = {task["id"] for task in self.state.tasks if task.get("status") == "completed"}
+        passed_ids = {
+            event.get("task_id") for event in self.state.events
+            if event.get("phase") == "testing" and event.get("status") == "passed"
+        }
+        if not self.state.tasks or completed_ids != {task["id"] for task in self.state.tasks}:
+            raise DeliveryError("delivery requires every planned task to be completed")
+        if not completed_ids <= passed_ids:
+            raise DeliveryError("delivery requires a passing test result for every completed task")
+        if not self.state.review_results or self.state.review_results[-1].get("decision") != "accepted":
+            raise DeliveryError("delivery requires an accepted final independent review")
+
+        validations = []
+        for event in self.state.events:
+            if event.get("phase") != "testing" or event.get("status") != "passed":
+                continue
+            summary = (event.get("test_result") or {}).get("summary") or event.get("output") or "passed"
+            validations.append(f"{event.get('task_id') or 'task'}: passed — {str(summary).strip()}")
+        changed_files = self._changed_paths()
+        title_source = self.state.mission.get("summary") or self.goal or "Accepted engineering mission"
+        clean_title = re.sub(r"\s+", " ", str(title_source)).strip()
+        title = f"Loop: {clean_title}"
+        body = build_pr_body(
+            run_id=self.run_id,
+            original_request=self.state.mission.get("original_request", self.goal),
+            mission_summary=self.state.mission.get("summary", self.goal),
+            tasks=self.state.tasks,
+            validations=validations,
+            review=self.state.review_results[-1],
+            discoveries=self.state.discoveries,
+            blockers=self.state.blockers,
+            changed_files=changed_files,
+        )
+        return title, body
+
     def run(self) -> RunState:
         try:
-            self._event("planning", "started")
+            self._start_work("planning", "planner")
+            self._event("planning", "started", mission=self.state.mission)
             ok, output, duration = self.runner.run(
                 "planner",
                 self.planner_command,
                 self._prompt("Planner", {
                     "instruction": (
                         "Inspect the repository and break the goal into 1-5 small, ordered, useful tasks. "
-                        "Return a JSON object with a tasks array; each task needs title, description, "
-                        "and acceptance_criteria. Use one task only when the goal is already small."
+                        "Return a JSON object with a mission_summary and a tasks array. Each task needs a stable id, "
+                        "integer priority, title, description, acceptance_criteria, dependencies (task IDs), and "
+                        "assigned_specialist. Use one task only when the goal is already small."
                     ),
                     "user_goal": self.goal,
                 }),
             )
+            validate_paths(self._changed_paths(), self.repo)
             if not ok:
-                return self._stop("failed", f"planner failed: {output[-1000:]}")
+                error = f"planner failed: {output[-1000:]}"
+                blocker = {"message": error, "task_id": None, "agent_id": "planner", "at": now()}
+                self.state.blockers.append(blocker)
+                self._event("planning", "failed", blocker=blocker, duration_seconds=duration)
+                self._end_work("planner", "failed")
+                return self._stop("failed", error)
             plan = json_from_text(output, preferred_key="tasks")
             tasks = tasks_from_plan(plan)
-            self.state.tasks = [task.__dict__ for task in tasks]
+            mission_summary = plan.get("mission_summary", self.goal)
+            if not isinstance(mission_summary, str):
+                raise ValueError("planner mission_summary must be a string")
+            self.state.mission["summary"] = mission_summary.strip() or self.goal
+            self.state.tasks = [task.to_dict() for task in tasks]
+            for specialist in {task.assigned_specialist for task in tasks}:
+                self._agent(specialist)
             self.state.task = self.state.tasks[0]
             self.state.current_task_index = 0
             self._remember(last_test="No test has run yet.", last_review="No review has run yet.", last_developer_error="No developer failure has occurred.")
             self._event("planning", "completed", task=self.state.task, tasks=self.state.tasks, duration_seconds=duration)
+            self._end_work("planner")
 
             while True:
                 if time.monotonic() >= self.deadline:
                     return self._stop("timed_out", "maximum runtime reached")
-                if self.state.current_task_index < len(self.state.tasks):
+                next_task = self._select_ready_task()
+                incomplete = [task for task in self.state.tasks if task.get("status") != "completed"]
+                if next_task is not None:
                     if self.state.iteration >= self.max_iterations:
                         return self._stop("max_iterations", f"maximum iterations reached ({self.max_iterations})")
-                    self.state.task = self.state.tasks[self.state.current_task_index]
+                    self.state.task = next_task
                     self.state.iteration += 1
-                    self._event("development", "started", iteration=self.state.iteration, task_index=self.state.current_task_index)
+                    self.state.task["status"] = "in_progress"
+                    self.state.task["attempts"] += 1
+                    specialist = self.state.task.get("assigned_specialist", "developer")
+                    self._start_work("development", specialist, self.state.task)
+                    self._event(
+                        "development", "started", iteration=self.state.iteration,
+                        task_index=self.state.current_task_index, task=self.state.task,
+                        ready_task_ids=[task["id"] for task in self._ready_tasks()],
+                    )
                     context = {
                         "user_goal": self.goal,
                         "task": self.state.task,
@@ -264,30 +568,77 @@ class LoopEngine:
                         "previous_review": self.state.context.get("last_review", "No review has run yet."),
                         "previous_developer_error": self.state.context.get("last_developer_error", "No developer failure has occurred."),
                     }
-                    ok, output, duration = self.runner.run("developer", self.developer_command, self._prompt("Developer", context))
+                    role_name = specialist.replace("-", " ").title()
+                    context["specialist_role"] = specialist
+                    context["specialist_focus"] = SPECIALIST_FOCUS.get(
+                        specialist,
+                        "Use the task acceptance criteria to choose the appropriate engineering focus.",
+                    )
+                    context["role_instruction"] = (
+                        f"Act as the {specialist} specialist. {context['specialist_focus']} "
+                        "Implement only this task, report discoveries and blockers, "
+                        "and preserve repository safety boundaries."
+                    )
+                    ok, output, duration = self.runner.run(
+                        specialist,
+                        self._command_for_specialist(specialist),
+                        self._prompt(role_name, context),
+                    )
                     validate_paths(self._changed_paths(), self.repo)
                     if not ok:
                         error = output[-4000:]
                         self._remember(last_developer_error=error)
-                        self._event("development", "failed", output=error, duration_seconds=duration)
+                        blocker = {"message": error, "task_id": self.state.task["id"], "agent_id": specialist, "at": now()}
+                        self.state.blockers.append(blocker)
+                        self.state.task["blockers"].append(error)
+                        self._event("development", "failed", output=error, blocker=blocker, duration_seconds=duration)
+                        self._end_work(specialist, "failed")
+                        self._reprioritize_task(self.state.task, error, "developer_failure")
                         continue
                     self._remember(last_developer_error="No developer failure on the latest attempt.")
-                    self._event("development", "completed", output=output[-2000:], duration_seconds=duration)
+                    self._record_agent_metadata(output, self.state.task, specialist)
+                    self._record_changes(self.state.task)
+                    self._event(
+                        "development", "completed", output=output[-2000:],
+                        changed_files=self.state.task["changed_files"], duration_seconds=duration,
+                    )
+                    self._end_work(specialist)
 
-                    self._event("testing", "started", iteration=self.state.iteration, task_index=self.state.current_task_index)
+                    self._start_work("testing", "tester", self.state.task)
+                    self._event("testing", "started", iteration=self.state.iteration, task_index=self.state.current_task_index, task_id=self.state.task["id"])
                     ok, output, duration = run_check(self.repo, self.tester_command, self.deadline)
+                    validate_paths(self._changed_paths(), self.repo)
                     test_output = output[-4000:]
                     self._remember(last_test=test_output)
-                    self._event("testing", "passed" if ok else "failed", output=test_output, duration_seconds=duration)
+                    self._event(
+                        "testing", "passed" if ok else "failed", output=test_output,
+                        test_result={"passed": ok, "summary": test_output}, duration_seconds=duration,
+                    )
+                    self._end_work("tester", "idle" if ok else "failed")
                     if not ok:
+                        blocker = {"message": test_output or "test command failed", "task_id": self.state.task["id"], "agent_id": "tester", "at": now()}
+                        self.state.blockers.append(blocker)
+                        self.state.task["blockers"].append(blocker["message"])
+                        self._reprioritize_task(self.state.task, blocker["message"], "test_failure")
                         continue
 
                     completed_index = self.state.current_task_index
-                    self.state.current_task_index += 1
-                    self._event("task", "completed", task_index=completed_index, task=self.state.task)
+                    self.state.task["status"] = "completed"
+                    agent = self._agent(specialist)
+                    if self.state.task["id"] not in agent["completed_task_ids"]:
+                        agent["completed_task_ids"].append(self.state.task["id"])
+                    self._event("task", "completed", task_index=completed_index, task=self.state.task, task_id=self.state.task["id"])
                     continue
 
+                if incomplete:
+                    blocked = [
+                        {"task_id": task["id"], "dependencies": task.get("dependencies", [])}
+                        for task in incomplete
+                    ]
+                    return self._stop("blocked", f"no ready tasks remain: {json.dumps(blocked)}")
+
                 # All planned tasks are complete. Review the complete diff once.
+                self._start_work("reviewing", "reviewer")
                 self._event("reviewing", "started", tasks=self.state.tasks)
                 diff = self._diff_text()
                 context = {
@@ -298,19 +649,45 @@ class LoopEngine:
                     "diff": diff[-16000:],
                 }
                 ok, output, duration = self.runner.run("reviewer", self.reviewer_command, self._prompt("Reviewer", context))
+                validate_paths(self._changed_paths(), self.repo)
                 if not ok:
                     error = output[-4000:]
                     self._remember(last_review=error)
-                    self._event("reviewing", "failed", output=error, duration_seconds=duration)
-                    self.state.current_task_index = max(0, len(self.state.tasks) - 1)
-                    continue
+                    blocker = {"message": error, "task_id": None, "agent_id": "reviewer", "at": now()}
+                    self.state.blockers.append(blocker)
+                    self._event("reviewing", "failed", output=error, blocker=blocker, duration_seconds=duration)
+                    self._end_work("reviewer", "failed")
+                    return self._stop("failed", f"reviewer failed: {error}")
                 review = json_from_text(output)
                 review_decision = review.get("decision", review.get("verdict", ""))
+                if not isinstance(review_decision, str) or review_decision.lower() not in {
+                    "accept", "accepted", "approve", "approved", "reject", "rejected", "request_changes"
+                }:
+                    raise ValueError("reviewer response requires a recognized string decision")
                 accepted = str(review_decision).lower() in {"accept", "accepted", "approve", "approved"}
                 self._remember(last_review=json.dumps(review))
-                self._event("reviewing", "accepted" if accepted else "rejected", review=review, duration_seconds=duration)
+                review_result = {
+                    "decision": "accepted" if accepted else "rejected",
+                    "findings": review.get("findings", review.get("summary", "")),
+                    "reviewer": "reviewer", "at": now(), "raw": review,
+                }
+                self.state.review_results.append(review_result)
+                for task in self.state.tasks:
+                    task["review_result"] = review_result
+                self._event("reviewing", "accepted" if accepted else "rejected", review=review, review_result=review_result, duration_seconds=duration)
+                self._end_work("reviewer", "idle" if accepted else "failed")
                 if not accepted:
-                    self.state.current_task_index = max(0, len(self.state.tasks) - 1)
+                    finding = review_result["findings"]
+                    if isinstance(finding, str) and finding:
+                        self.state.blockers.append({"message": finding, "task_id": None, "agent_id": "reviewer", "at": now()})
+                    else:
+                        finding = "The independent reviewer requested changes."
+                    self._create_follow_up(
+                        "Address independent review findings",
+                        str(finding),
+                        "rejected_review",
+                        acceptance_criteria=[str(finding)],
+                    )
                     continue
                 findings = review.get("findings", review.get("summary", "review completed"))
                 if not isinstance(findings, str):
@@ -318,13 +695,13 @@ class LoopEngine:
                 if not isinstance(findings, str):
                     findings = "review completed"
                 if self.deliver_changes:
+                    delivery_title, delivery_body = self._delivery_handoff()
                     self._event("delivery", "started", dry_run=self.delivery_dry_run)
                     delivery = deliver(
                         self.repo,
                         self.run_id,
-                        self.goal or (self.state.task["title"] if self.state.task else "accepted loop changes"),
-                        "Accepted by the Loop V2 engine.\n\n"
-                        f"Run: {self.run_id}\n\nReviewer findings:\n{findings}",
+                        delivery_title,
+                        delivery_body,
                         self.deadline,
                         base_branch=self.base_branch,
                         dry_run=self.delivery_dry_run,
@@ -332,10 +709,21 @@ class LoopEngine:
                     delivery_event = dict(delivery)
                     delivery_event.pop("status", None)
                     self._event("delivery", delivery["status"], **delivery_event)
+                    self._remember(delivery=delivery)
                     return self._stop(delivery["status"], delivery.get("pr_url", "delivery dry run complete"))
                 return self._stop("accepted", findings)
         except (SafetyError, DeliveryError, ValueError, TimeoutError, subprocess.CalledProcessError) as exc:
-            return self._stop("blocked", str(exc))
+            message = str(exc)
+            active = self.state.active_work or {}
+            blocker = {
+                "message": message,
+                "task_id": active.get("task_id"),
+                "agent_id": active.get("agent_id"),
+                "at": now(),
+            }
+            self.state.blockers.append(blocker)
+            self._event(self.state.phase, "blocked", blocker=blocker)
+            return self._stop("blocked", message)
 
     def _stop(self, status: str, reason: str) -> RunState:
         self._finish(status, reason)

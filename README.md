@@ -4,6 +4,53 @@ Loop is a small Tauri + React desktop interface for the Python self-development
 engine. The app lets you select a repository, describe a goal, watch the loop, and
 optionally open the accepted changes as a pull request.
 
+## How V3 works
+
+One broad product goal becomes a bounded, reviewable engineering mission:
+
+1. **Inspect and plan.** The Planner inspects the selected repository and returns a
+   prioritized backlog with stable task IDs, dependencies, acceptance criteria,
+   and a specialist assignment for each task. The original request is retained
+   unchanged for the final comparison.
+2. **Coordinate and delegate.** The Coordinator selects the highest-priority task
+   whose dependencies are complete and routes it to the specialist assigned by the
+   Planner.
+3. **Implement and test.** That specialist implements only the assigned task, then
+   the separate Tester runs the configured test command. Mission Control streams
+   structured plan, activity, agent, discovery, blocker, changed-file, test, and
+   progress updates throughout.
+4. **Adapt.** Developer or test failures reprioritize the affected task with the
+   failure attached as context. A rejected final review creates a visible follow-up
+   task while preserving completed work and review history. Runtime and iteration
+   limits always remain in force.
+5. **Review and hand off.** Once every task is implemented and passes testing, the
+   independent Reviewer assesses the whole diff. Accepted local runs stop at
+   `accepted`. If PR delivery was explicitly enabled, Loop creates the reviewed
+   handoff and stops at `awaiting_approval`. A human must review and approve it;
+   Loop never merges or deploys.
+
+### Agent roles
+
+- **Planner** — repository discovery, mission summary, prioritized dependency-aware
+  backlog, acceptance criteria, and assignment of one specialist role per task.
+- **Coordinator** — deterministic ready-task selection and routing to the assigned
+  specialist, plus attempt accounting, reprioritization, follow-up creation, and
+  enforcement of configured limits.
+- **Specialists** — role-specific implementation agents such as `developer`,
+  `backend`, or `ui-specialist`. Each changes only its assigned task; it does not
+  take over the separate testing or independent review responsibilities. Its
+  lifecycle and current task remain visible.
+- **Tester** — runs the configured deterministic project check after every
+  implementation attempt and records pass/fail evidence.
+- **Reviewer** — read-only independent review of the complete change set after all
+  planned tasks pass validation.
+
+Mission Control is the shared view of that workflow. During a run it shows the
+original mission, ordered backlog and dependencies, current work, agent status,
+live activity, discoveries, blockers, changed files, tests, and review evidence.
+At completion it compares the final result with the original request and clearly
+separates accepted, partial/blocked, limit-exhausted, and awaiting-approval states.
+
 ## Desktop app development
 
 1. Install the required tools:
@@ -49,8 +96,6 @@ working directory. The bridge emits JSON-lines progress events while retaining t
 engine's existing `.loop/runs/` state and reports. A packaged app will require the
 Rust toolchain and a bundled Python runtime/sidecar.
 
-Minimal V0 self-development loop: Planner → Developer → Tester → Reviewer.
-
 ## Using the desktop app
 
 1. Select the repository you want Loop to work in.
@@ -73,6 +118,24 @@ To enable **Create a pull request when accepted**, make sure:
 
 Leave **Create a pull request when accepted** disabled to keep the run local.
 
+## Persisted run artifacts
+
+Every mission has a stable run directory at `.loop/runs/<run-id>/` in the selected
+repository. It contains:
+
+- `state.json` — the latest machine-readable mission state, including the original
+  request, backlog, active work, specialists, events, discoveries, blockers,
+  changes, reviews, delivery data, and final request comparison;
+- `report.json` — the complete final structured record used for automation and
+  auditing; and
+- `report.md` — a concise human-readable mission, backlog, changed-path, and event
+  summary.
+
+Events are persisted to `state.json` before they are sent over the JSON-lines
+bridge. Each event includes structured progress plus a Mission Control snapshot,
+so the UI never needs to parse agent prose and a disconnected client can recover
+from the persisted run. `.loop/` should remain ignored by Git.
+
 ## Run
 
 Python 3.11+ is required. The default Planner, Developer, and Reviewer commands use
@@ -90,9 +153,12 @@ python3 -m loop_engine --deliver --max-iterations 3 --max-runtime 1800
 ```
 
 Delivery checks the branch and GitHub authentication, commits the changes, pushes
-the current non-default branch, and creates a PR. It stops with `awaiting_approval`
-after the PR is created. Use `--delivery-dry-run` with `--deliver` to inspect the
-planned delivery commands without changing Git or GitHub.
+the current non-default branch, and creates a PR only after every completed task has
+a passing test result and the final independent review is accepted. The PR handoff
+includes the original mission, completed plan, validation, review findings,
+discoveries, blockers, and changed files. It stops with `awaiting_approval` after
+the PR is created. Use `--delivery-dry-run` with `--deliver` to inspect the planned
+delivery commands without changing Git or GitHub.
 
 ## Safety boundaries
 
@@ -121,11 +187,43 @@ LOOP_TEST_CMD='python3 -m unittest discover -s tests' \
 python3 -m loop_engine
 ```
 
-Each run persists state and a final report under `.loop/runs/<run-id>/`. These files
-are ignored by Git.
+Configuration is intentionally small:
 
-Run the built-in checks with:
+- `--goal` supplies the original mission (the desktop app sends its goal directly);
+- `--max-iterations` bounds total implementation attempts across the backlog;
+- `--max-runtime` bounds planning, implementation, tests, review, and delivery;
+- `--planner-cmd`, `--developer-cmd`, `--reviewer-cmd`, and `--test-cmd` override
+  role commands; the equivalent `LOOP_*_CMD` variables are shown above;
+- `--deliver` explicitly opts into commit/push/PR creation after passing tests and
+  accepted review;
+- `--delivery-dry-run` previews delivery commands without staging, committing,
+  pushing, or creating a PR; and
+- `--base-branch` selects the PR base when origin discovery is unavailable.
+
+## Verification
+
+Run the complete Python suite from the repository root:
+
 
 ```sh
 python3 -m unittest discover -s tests -v
 ```
+
+The suite covers successful multi-task missions, dependency-aware delegation,
+developer/test recovery, rejected-review follow-ups, blocked safety cases, limit
+exhaustion, reviewed delivery, and a bridge-driven journey ending at
+`awaiting_approval` with GitHub delivery mocked. Deterministic Mission Control
+fixtures in `app/src/lib/missionControlFixtures.json` cover planning, delegation,
+adaptive follow-up, blocked, and approval-ready states.
+
+Verify the desktop layers as well:
+
+```sh
+cd app
+npm run build
+cd src-tauri
+cargo check
+```
+
+These checks type-check and build the React Mission Control UI, then compile-check
+the Rust/Tauri bridge. They do not merge, deploy, or contact GitHub.
