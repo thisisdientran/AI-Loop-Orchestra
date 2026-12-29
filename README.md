@@ -18,7 +18,15 @@ optionally open the accepted changes as a pull request.
    codex login status
    ```
 
-3. From the repository root, enter the desktop app directory and install its
+3. From the repository root, install the local Python package so
+   `loop_engine.bridge` remains importable when Loop runs from a selected
+   repository:
+
+   ```sh
+   python3 -m pip install -e .
+   ```
+
+4. From the repository root, enter the desktop app directory and install its
    dependencies:
 
    ```sh
@@ -26,7 +34,7 @@ optionally open the accepted changes as a pull request.
    npm install
    ```
 
-4. Still in the `app` directory, start the Tauri desktop app:
+5. Still in the `app` directory, start the Tauri desktop app:
 
    ```sh
    npm run tauri dev
@@ -51,11 +59,11 @@ Minimal V0 self-development loop: Planner → Developer → Tester → Reviewer.
 4. Choose whether to create a pull request when the work is accepted, then start
    the loop and follow its progress in the app.
 
-Normal runs stay local: Loop edits only the selected repository and does not commit,
-push, or open a pull request. Pull-request delivery is a separate, explicit opt-in.
-When enabled, Loop can commit accepted changes, push the current non-default branch,
-and open a pull request for human review. It then stops in `awaiting_approval`; Loop
-does not merge or deploy changes.
+Normal runs stay local: Loop does not commit, push, merge, deploy, reset, clean, or
+open a pull request. Pull-request delivery is a separate, explicit opt-in. When
+enabled, delivery may commit accepted changes, push only the current non-default
+branch, and create a pull request. The pull request remains awaiting human review:
+Loop stops in `awaiting_approval` and never merges or deploys it.
 
 To enable **Create a pull request when accepted**, make sure:
 
@@ -89,14 +97,15 @@ planned delivery commands without changing Git or GitHub.
 ## Safety boundaries
 
 - Planner, Developer, Tester, and Reviewer commands run from the selected repository.
-  Changed paths must be repository-relative: absolute paths and paths containing
-  `..` are blocked.
-- Changes to protected secret paths are blocked, including `.env` files, `.aws/`,
-  and paths whose names contain `secret`, `credential`, `token`, or `private.key`.
+  After each Developer step, and again before delivery, changed paths reported by
+  Git must be repository-relative; absolute paths and `..` path components are
+  blocked.
+- The same validation blocks protected paths, including `.env` files, `.aws/`, and
+  path names containing `secret`, `credential`, `token`, or `private.key`.
 - Role commands may not push, merge, reset, clean, rebase, check out branches,
   deploy, release, or run supported infrastructure apply/delete operations. The only
-  push is the explicit delivery step described above. Loop never merges, deploys,
-  resets, cleans, or modifies protected secret paths.
+  commit and push operations are the explicit delivery steps described above. Loop
+  never merges, deploys, resets, or cleans the repository.
 - `--max-iterations` bounds development attempts and `--max-runtime` bounds the
   whole run, including delivery. Pull requests are left for human review, and
   `--delivery-dry-run` previews opt-in delivery without committing, pushing, or
