@@ -321,6 +321,36 @@ Path("recovered.txt").write_text("yes")
             self.assertEqual(state.status, "accepted")
             self.assertIsInstance(state.terminal_reason, str)
 
+    def test_one_goal_can_complete_multiple_tasks_with_one_final_review(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            (repo / "developer.py").write_text(
+                """import sys
+from pathlib import Path
+prompt = sys.stdin.read()
+if '"task_index": 0' in prompt:
+    Path('first.txt').write_text('done')
+elif '"task_index": 1' in prompt:
+    Path('second.txt').write_text('done')
+else:
+    raise SystemExit('unexpected task')
+""",
+                encoding="utf-8",
+            )
+            planner = "python3 -c \"print('{\\\"tasks\\\":[{\\\"title\\\":\\\"first\\\",\\\"description\\\":\\\"first task\\\"},{\\\"title\\\":\\\"second\\\",\\\"description\\\":\\\"second task\\\"}]}')\""
+            developer = "python3 developer.py"
+            reviewer = "python3 -c \"print('{\\\"decision\\\":\\\"accept\\\",\\\"findings\\\":\\\"complete\\\"}')\""
+            tester = "python3 -c \"pass\""
+            engine = LoopEngine(repo, planner, developer, reviewer, tester, max_iterations=2, max_runtime_seconds=30, goal="complete both")
+            state = engine.run()
+            self.assertEqual(state.status, "accepted")
+            self.assertEqual(len(state.tasks), 2)
+            self.assertEqual(state.iteration, 2)
+            self.assertTrue((repo / "first.txt").exists())
+            self.assertTrue((repo / "second.txt").exists())
+            self.assertEqual(sum(event["phase"] == "reviewing" and event["status"] == "started" for event in state.events), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
