@@ -1,0 +1,26 @@
+:root { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif; color: #202124; background: #f5f6f8; font-synthesis: none; }
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 700px; min-height: 100vh; }
+button, input, textarea { font: inherit; }
+.shell { max-width: 820px; margin: 0 auto; padding: 42px 30px 70px; }
+.topbar { display: flex; align-items: center; gap: 13px; margin-bottom: 34px; }
+.brand-mark { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 12px; color: white; background: #1d6cff; font-size: 28px; }
+.eyebrow { color: #8a909b; font-size: 10px; font-weight: 750; letter-spacing: .12em; }
+h1 { margin: 1px 0 0; font-size: 24px; letter-spacing: -.03em; }
+h2 { margin: 0; font-size: 20px; letter-spacing: -.02em; } h3 { margin: 0 0 5px; font-size: 16px; }
+p { color: #777f8e; margin: 7px 0 0; font-size: 13px; line-height: 1.45; }
+.status-dot { margin-left: auto; width: 8px; height: 8px; border-radius: 50%; background: #b8bfca; }
+.card { background: white; border: 1px solid #e7e9ee; border-radius: 20px; box-shadow: 0 12px 35px rgba(27, 39, 58, .06); padding: 28px; }
+.section-heading, .progress-header { display: flex; gap: 14px; align-items: flex-start; margin-bottom: 28px; }
+.step { color: #1d6cff; font-size: 11px; font-weight: 800; padding-top: 4px; }
+label { display: block; color: #596171; font-size: 12px; font-weight: 650; margin: 18px 0 8px; }
+.repo-row { display: flex; gap: 9px; } .path-field { flex: 1; min-width: 0; padding: 11px 13px; border: 1px solid #e1e4ea; border-radius: 9px; color: #a4aab5; font-size: 13px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; } .path-field.selected { color: #303744; }
+textarea, input[type=number] { width: 100%; border: 1px solid #e1e4ea; border-radius: 9px; padding: 11px 13px; outline: none; color: #252b35; background: #fff; } textarea { resize: vertical; min-height: 80px; } textarea:focus, input:focus { border-color: #74a5ff; box-shadow: 0 0 0 3px rgba(29,108,255,.1); }
+.limits { display: grid; grid-template-columns: 1fr 1fr; gap: 13px; } .check-row { display: flex; align-items: center; gap: 9px; color: #596171; } .check-row input { accent-color: #1d6cff; }
+button { border: 0; cursor: pointer; border-radius: 9px; font-weight: 650; transition: .15s ease; } button:disabled { opacity: .45; cursor: not-allowed; } .secondary { background: #eef2f8; color: #3b4556; padding: 0 16px; } .secondary:hover { background: #e2e8f2; }
+.primary { background: #1d6cff; color: white; padding: 12px 17px; } .primary:hover { background: #0758e7; transform: translateY(-1px); } .start { width: 100%; margin-top: 25px; display: flex; justify-content: space-between; }
+.error { margin-top: 15px; padding: 11px 13px; color: #a33c3c; background: #fff2f2; border-radius: 8px; font-size: 12px; }
+.pill { margin-left: auto; padding: 6px 10px; border-radius: 20px; font-size: 11px; font-weight: 700; text-transform: capitalize; } .pill.active { color: #1261d8; background: #eaf2ff; } .pill.done { color: #28744b; background: #e9f8ef; }
+.timeline { border-top: 1px solid #edf0f3; padding-top: 24px; display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; } .timeline-item { position: relative; display: flex; gap: 8px; align-items: center; min-width: 0; } .timeline-icon { width: 24px; height: 24px; flex: 0 0 24px; border-radius: 50%; border: 1px solid #dfe3ea; color: #fff; display: grid; place-items: center; font-size: 13px; } .timeline-item.complete .timeline-icon { border-color: #34a66b; background: #34a66b; } .timeline-item.active .timeline-icon { border-color: #1d6cff; color: #1d6cff; box-shadow: 0 0 0 4px #eaf2ff; } .timeline-item strong, .timeline-item small { display: block; white-space: nowrap; } .timeline-item strong { font-size: 11px; } .timeline-item small { color: #969daa; font-size: 10px; margin-top: 3px; text-transform: capitalize; overflow: hidden; text-overflow: ellipsis; }
+.result { display: flex; align-items: center; gap: 13px; margin-top: 30px; padding: 16px; border-radius: 12px; background: #f6f8fb; } .result-icon { width: 31px; height: 31px; display: grid; place-items: center; border-radius: 50%; background: #dff6e8; color: #25804d; font-weight: 800; } .result p { margin: 0; }
+.progress-card > .primary { margin-top: 20px; } .text-button { margin-top: 18px; color: #647084; background: transparent; font-size: 12px; } .text-button:hover { color: #1d6cff; }
