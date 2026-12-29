@@ -12,30 +12,34 @@ One broad product goal becomes a bounded, reviewable engineering mission:
    prioritized backlog with stable task IDs, dependencies, acceptance criteria,
    and a specialist assignment for each task. The original request is retained
    unchanged for the final comparison.
-2. **Coordinate and delegate.** The coordinator selects the highest-priority ready
-   task. Dependencies must be complete before a task is ready. A named specialist
-   receives only the current task plus the mission and prior validation context.
-3. **Implement and validate.** Every implementation attempt is followed by the
-   configured test command. Mission Control streams structured plan, activity,
-   agent, discovery, blocker, changed-file, test, and progress updates throughout.
+2. **Coordinate and delegate.** The Coordinator selects the highest-priority task
+   whose dependencies are complete and routes it to the specialist assigned by the
+   Planner.
+3. **Implement and test.** That specialist implements only the assigned task, then
+   the separate Tester runs the configured test command. Mission Control streams
+   structured plan, activity, agent, discovery, blocker, changed-file, test, and
+   progress updates throughout.
 4. **Adapt.** Developer or test failures reprioritize the affected task with the
    failure attached as context. A rejected final review creates a visible follow-up
    task while preserving completed work and review history. Runtime and iteration
    limits always remain in force.
-5. **Review and hand off.** Once the backlog is complete, the Reviewer independently
-   assesses the whole diff. Accepted local runs stop at `accepted`. If PR delivery
-   was explicitly enabled, Loop creates the reviewed handoff and stops at
-   `awaiting_approval`. A human must review and approve it; Loop never merges or
-   deploys.
+5. **Review and hand off.** Once every task is implemented and passes testing, the
+   independent Reviewer assesses the whole diff. Accepted local runs stop at
+   `accepted`. If PR delivery was explicitly enabled, Loop creates the reviewed
+   handoff and stops at `awaiting_approval`. A human must review and approve it;
+   Loop never merges or deploys.
 
 ### Agent roles
 
 - **Planner** — repository discovery, mission summary, prioritized dependency-aware
-  backlog, acceptance criteria, and specialist selection.
-- **Coordinator** — deterministic ready-task selection, attempt accounting,
-  reprioritization, follow-up creation, and enforcement of configured limits.
+  backlog, acceptance criteria, and assignment of one specialist role per task.
+- **Coordinator** — deterministic ready-task selection and routing to the assigned
+  specialist, plus attempt accounting, reprioritization, follow-up creation, and
+  enforcement of configured limits.
 - **Specialists** — role-specific implementation agents such as `developer`,
-  `backend`, or `ui-specialist`. Their lifecycle and current task remain visible.
+  `backend`, or `ui-specialist`. Each changes only its assigned task; it does not
+  take over the separate testing or independent review responsibilities. Its
+  lifecycle and current task remain visible.
 - **Tester** — runs the configured deterministic project check after every
   implementation attempt and records pass/fail evidence.
 - **Reviewer** — read-only independent review of the complete change set after all
