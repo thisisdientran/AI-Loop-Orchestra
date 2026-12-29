@@ -18,6 +18,6 @@
   "bundle": {
     "active": true,
     "targets": ["dmg", "app"],
-    "icon": []
+    "icon": ["icons/icon.png"]
   }
 }
