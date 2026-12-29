@@ -1,6 +1,39 @@
 # AI-Loop-Orchestra
 
+Loop is a small Tauri + React desktop interface for the Python self-development
+engine. The app lets you select a repository, describe a goal, watch the loop, and
+open the resulting pull request.
+
+## Desktop app development
+
+Prerequisites: Node.js and npm, the Rust toolchain required by Tauri, Python 3.11+,
+and the Codex CLI on `PATH` for the default loop commands.
+
+```sh
+cd app
+npm install
+npm run tauri dev
+```
+
+The Tauri shell starts `loop_engine.bridge` with the selected repository as its
+working directory. The bridge emits JSON-lines progress events while retaining the
+engine's existing `.loop/runs/` state and reports. A packaged app will require the
+Rust toolchain and a bundled Python runtime/sidecar.
+
 Minimal V0 self-development loop: Planner → Developer → Tester → Reviewer.
+
+## Using the desktop app
+
+1. Select the repository you want Loop to work in.
+2. Enter a clear goal describing the change you want made.
+3. Configure the iteration and runtime limits to bound the loop's work.
+4. Choose whether to create a pull request when the work is accepted, then start
+   the loop and follow its progress in the app.
+
+Pull-request delivery is optional. When enabled, Loop can commit the accepted
+changes, push the current non-default branch, and open a pull request for human
+review. The app stops after creating the pull request; it does not merge or deploy
+changes.
 
 ## Run
 

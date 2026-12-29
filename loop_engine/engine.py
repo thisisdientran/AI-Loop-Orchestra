@@ -7,7 +7,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .models import RunState, Task
 from .runner import CommandRunner, run_check
@@ -64,6 +64,8 @@ class LoopEngine:
         deliver_changes: bool = False,
         delivery_dry_run: bool = False,
         base_branch: str | None = None,
+        goal: str = "",
+        event_callback: Callable[[dict[str, Any]], None] | None = None,
     ):
         if max_iterations <= 0:
             raise ValueError("max_iterations must be greater than zero")
@@ -79,6 +81,8 @@ class LoopEngine:
         self.deliver_changes = deliver_changes
         self.delivery_dry_run = delivery_dry_run
         self.base_branch = base_branch
+        self.goal = goal.strip()
+        self.event_callback = event_callback
         self.run_id = run_id or datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:8]
         self.run_dir = self.repo / ".loop" / "runs" / self.run_id
         self.state = RunState(self.run_id, now())
@@ -94,8 +98,11 @@ class LoopEngine:
 
     def _event(self, phase: str, status: str, **data: Any) -> None:
         self.state.phase = phase
-        self.state.events.append({"at": now(), "phase": phase, "status": status, **data})
+        event = {"at": now(), "phase": phase, "status": status, **data}
+        self.state.events.append(event)
         self._save()
+        if self.event_callback:
+            self.event_callback(event)
 
     def _prompt(self, role: str, context: dict[str, Any]) -> str:
         return (
@@ -194,7 +201,12 @@ class LoopEngine:
         try:
             self._event("planning", "started")
             ok, output, duration = self.runner.run(
-                "planner", self.planner_command, self._prompt("Planner", {"instruction": "Inspect the repository and choose one small, useful task."})
+                "planner",
+                self.planner_command,
+                self._prompt("Planner", {
+                    "instruction": "Inspect the repository and choose one small, useful task.",
+                    "user_goal": self.goal,
+                }),
             )
             if not ok:
                 return self._stop("failed", f"planner failed: {output[-1000:]}")

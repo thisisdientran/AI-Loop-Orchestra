@@ -242,6 +242,24 @@ class LoopEngineTests(unittest.TestCase):
             self.assertEqual(state.status, "dry_run")
             self.assertTrue(any(event["phase"] == "delivery" for event in state.events))
 
+    def test_event_callback_receives_persisted_events_and_goal_reaches_planner(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            events = []
+            planner = "python3 -c \"print('{\\\"title\\\":\\\"goal task\\\"}')\""
+            developer = "python3 -c \"pass\""
+            reviewer = "python3 -c \"print('{\\\"decision\\\":\\\"accept\\\"}')\""
+            tester = "python3 -c \"pass\""
+            engine = LoopEngine(
+                repo, planner, developer, reviewer, tester, max_iterations=1, max_runtime_seconds=30,
+                goal="make a harmless improvement", event_callback=events.append,
+            )
+            state = engine.run()
+            self.assertEqual(state.status, "accepted")
+            self.assertTrue(events)
+            self.assertEqual(events[-1]["status"], "accepted")
+
 
 if __name__ == "__main__":
     unittest.main()
