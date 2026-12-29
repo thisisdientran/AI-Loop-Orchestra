@@ -177,21 +177,70 @@ class LoopEngineTests(unittest.TestCase):
             self.assertIn("protected secret path", state.terminal_reason)
             self.assertIn(".env", state.terminal_reason)
 
-    def test_failing_developer_without_unsafe_changes_remains_failed(self):
+    def test_failing_developer_recovers_on_later_attempt_with_error_context(self):
         with tempfile.TemporaryDirectory() as directory:
             repo = Path(directory)
             subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
             planner = "python3 -c \"print('{\\\"title\\\":\\\"task\\\"}')\""
-            developer = "python3 -c \"raise SystemExit(1)\""
+            (repo / "developer.py").write_text(
+                """from pathlib import Path
+import sys
+
+prompt = sys.stdin.read()
+attempt_path = Path("attempt.txt")
+attempt = int(attempt_path.read_text()) + 1 if attempt_path.exists() else 1
+attempt_path.write_text(str(attempt))
+if attempt == 1:
+    print("first attempt exploded", file=sys.stderr)
+    raise SystemExit(1)
+if "first attempt exploded" not in prompt:
+    print("missing recovery context", file=sys.stderr)
+    raise SystemExit(2)
+Path("recovered.txt").write_text("yes")
+""",
+                encoding="utf-8",
+            )
+            developer = "python3 developer.py"
             reviewer = "python3 -c \"print('{\\\"decision\\\":\\\"accept\\\"}')\""
             tester = "python3 -c \"pass\""
 
             state = LoopEngine(
-                repo, planner, developer, reviewer, tester, max_runtime_seconds=30
+                repo, planner, developer, reviewer, tester,
+                max_iterations=3, max_runtime_seconds=30,
             ).run()
 
-            self.assertEqual(state.status, "failed")
-            self.assertIn("developer failed", state.terminal_reason)
+            self.assertEqual(state.status, "accepted")
+            self.assertEqual(state.iteration, 2)
+            self.assertEqual((repo / "recovered.txt").read_text(), "yes")
+            failed_events = [
+                event for event in state.events
+                if event["phase"] == "development" and event["status"] == "failed"
+            ]
+            self.assertEqual(len(failed_events), 1)
+            self.assertIn("first attempt exploded", failed_events[0]["output"])
+
+    def test_repeated_safe_developer_failures_exhaust_iterations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            planner = "python3 -c \"print('{\\\"title\\\":\\\"task\\\"}')\""
+            developer = "python3 -c \"import sys; print('still broken', file=sys.stderr); raise SystemExit(1)\""
+            reviewer = "python3 -c \"print('{\\\"decision\\\":\\\"accept\\\"}')\""
+            tester = "python3 -c \"pass\""
+
+            state = LoopEngine(
+                repo, planner, developer, reviewer, tester,
+                max_iterations=2, max_runtime_seconds=30,
+            ).run()
+
+            self.assertEqual(state.status, "max_iterations")
+            self.assertEqual(state.iteration, 2)
+            failed_events = [
+                event for event in state.events
+                if event["phase"] == "development" and event["status"] == "failed"
+            ]
+            self.assertEqual(len(failed_events), 2)
+            self.assertTrue(all("still broken" in event["output"] for event in failed_events))
 
     def test_malformed_planner_output_is_blocked_and_reported(self):
         with tempfile.TemporaryDirectory() as directory:

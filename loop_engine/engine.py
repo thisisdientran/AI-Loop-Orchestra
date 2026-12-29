@@ -217,6 +217,7 @@ class LoopEngine:
 
             last_test = "No test has run yet."
             last_review = "No review has run yet."
+            last_developer_error = "No developer failure has occurred."
             while self.state.iteration < self.max_iterations:
                 if time.monotonic() >= self.deadline:
                     return self._stop("timed_out", "maximum runtime reached")
@@ -227,11 +228,19 @@ class LoopEngine:
                     "iteration": self.state.iteration,
                     "previous_test": last_test,
                     "previous_review": last_review,
+                    "previous_developer_error": last_developer_error,
                 }
                 ok, output, duration = self.runner.run("developer", self.developer_command, self._prompt("Developer", context))
                 validate_paths(self._changed_paths(), self.repo)
                 if not ok:
-                    return self._stop("failed", f"developer failed: {output[-1000:]}")
+                    last_developer_error = output[-4000:]
+                    self._event(
+                        "development",
+                        "failed",
+                        output=last_developer_error,
+                        duration_seconds=duration,
+                    )
+                    continue
                 self._event("development", "completed", output=output[-2000:], duration_seconds=duration)
 
                 self._event("testing", "started", iteration=self.state.iteration)
