@@ -19,7 +19,7 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def json_from_text(text: str) -> dict[str, Any]:
+def json_from_text(text: str, preferred_key: str | None = None) -> dict[str, Any]:
     decoder = json.JSONDecoder()
     candidates: list[dict[str, Any]] = []
     for match in re.finditer(r"\{", text):
@@ -29,7 +29,12 @@ def json_from_text(text: str) -> dict[str, Any]:
             continue
         if isinstance(value, dict):
             candidates.append(value)
-    for candidate in reversed(candidates):
+    ordered = candidates
+    if preferred_key:
+        preferred = [candidate for candidate in candidates if preferred_key in candidate]
+        if preferred:
+            ordered = preferred
+    for candidate in reversed(ordered):
         try:
             return dict(candidate)
         except (TypeError, ValueError):
@@ -48,6 +53,19 @@ def task_from_plan(plan: dict[str, Any]) -> Task:
     if not isinstance(criteria, list) or not all(isinstance(item, str) for item in criteria):
         raise ValueError("planner acceptance_criteria must be a list of strings")
     return Task(title.strip(), description, criteria)
+
+
+def tasks_from_plan(plan: dict[str, Any]) -> list[Task]:
+    raw_tasks = plan.get("tasks")
+    if raw_tasks is None:
+        return [task_from_plan(plan)]
+    if not isinstance(raw_tasks, list) or not raw_tasks:
+        raise ValueError("planner tasks must be a non-empty list")
+    if len(raw_tasks) > 10:
+        raise ValueError("planner returned too many tasks; maximum is 10")
+    if not all(isinstance(item, dict) for item in raw_tasks):
+        raise ValueError("planner tasks must contain objects")
+    return [task_from_plan(item) for item in raw_tasks]
 
 
 class LoopEngine:
@@ -103,6 +121,10 @@ class LoopEngine:
         self._save()
         if self.event_callback:
             self.event_callback(event)
+
+    def _remember(self, **context: Any) -> None:
+        self.state.context.update(context)
+        self._save()
 
     def _prompt(self, role: str, context: dict[str, Any]) -> str:
         return (
@@ -204,79 +226,114 @@ class LoopEngine:
                 "planner",
                 self.planner_command,
                 self._prompt("Planner", {
-                    "instruction": "Inspect the repository and choose one small, useful task.",
+                    "instruction": (
+                        "Inspect the repository and break the goal into 1-5 small, ordered, useful tasks. "
+                        "Return a JSON object with a tasks array; each task needs title, description, "
+                        "and acceptance_criteria. Use one task only when the goal is already small."
+                    ),
                     "user_goal": self.goal,
                 }),
             )
             if not ok:
                 return self._stop("failed", f"planner failed: {output[-1000:]}")
-            plan = json_from_text(output)
-            task = task_from_plan(plan)
-            self.state.task = task.__dict__
-            self._event("planning", "completed", task=self.state.task, duration_seconds=duration)
+            plan = json_from_text(output, preferred_key="tasks")
+            tasks = tasks_from_plan(plan)
+            self.state.tasks = [task.__dict__ for task in tasks]
+            self.state.task = self.state.tasks[0]
+            self.state.current_task_index = 0
+            self._remember(last_test="No test has run yet.", last_review="No review has run yet.", last_developer_error="No developer failure has occurred.")
+            self._event("planning", "completed", task=self.state.task, tasks=self.state.tasks, duration_seconds=duration)
 
-            last_test = "No test has run yet."
-            last_review = "No review has run yet."
-            while self.state.iteration < self.max_iterations:
+            while True:
                 if time.monotonic() >= self.deadline:
                     return self._stop("timed_out", "maximum runtime reached")
-                self.state.iteration += 1
-                self._event("development", "started", iteration=self.state.iteration)
-                context = {
-                    "task": self.state.task,
-                    "iteration": self.state.iteration,
-                    "previous_test": last_test,
-                    "previous_review": last_review,
-                }
-                ok, output, duration = self.runner.run("developer", self.developer_command, self._prompt("Developer", context))
-                validate_paths(self._changed_paths(), self.repo)
-                if not ok:
-                    return self._stop("failed", f"developer failed: {output[-1000:]}")
-                self._event("development", "completed", output=output[-2000:], duration_seconds=duration)
+                if self.state.current_task_index < len(self.state.tasks):
+                    if self.state.iteration >= self.max_iterations:
+                        return self._stop("max_iterations", f"maximum iterations reached ({self.max_iterations})")
+                    self.state.task = self.state.tasks[self.state.current_task_index]
+                    self.state.iteration += 1
+                    self._event("development", "started", iteration=self.state.iteration, task_index=self.state.current_task_index)
+                    context = {
+                        "user_goal": self.goal,
+                        "task": self.state.task,
+                        "task_index": self.state.current_task_index,
+                        "task_count": len(self.state.tasks),
+                        "completed_tasks": self.state.tasks[:self.state.current_task_index],
+                        "iteration": self.state.iteration,
+                        "previous_test": self.state.context.get("last_test", "No test has run yet."),
+                        "previous_review": self.state.context.get("last_review", "No review has run yet."),
+                        "previous_developer_error": self.state.context.get("last_developer_error", "No developer failure has occurred."),
+                    }
+                    ok, output, duration = self.runner.run("developer", self.developer_command, self._prompt("Developer", context))
+                    validate_paths(self._changed_paths(), self.repo)
+                    if not ok:
+                        error = output[-4000:]
+                        self._remember(last_developer_error=error)
+                        self._event("development", "failed", output=error, duration_seconds=duration)
+                        continue
+                    self._remember(last_developer_error="No developer failure on the latest attempt.")
+                    self._event("development", "completed", output=output[-2000:], duration_seconds=duration)
 
-                self._event("testing", "started", iteration=self.state.iteration)
-                ok, output, duration = run_check(self.repo, self.tester_command, self.deadline)
-                last_test = output[-4000:]
-                self._event("testing", "passed" if ok else "failed", output=last_test, duration_seconds=duration)
-                if not ok:
+                    self._event("testing", "started", iteration=self.state.iteration, task_index=self.state.current_task_index)
+                    ok, output, duration = run_check(self.repo, self.tester_command, self.deadline)
+                    test_output = output[-4000:]
+                    self._remember(last_test=test_output)
+                    self._event("testing", "passed" if ok else "failed", output=test_output, duration_seconds=duration)
+                    if not ok:
+                        continue
+
+                    completed_index = self.state.current_task_index
+                    self.state.current_task_index += 1
+                    self._event("task", "completed", task_index=completed_index, task=self.state.task)
                     continue
 
-                self._event("reviewing", "started")
+                # All planned tasks are complete. Review the complete diff once.
+                self._event("reviewing", "started", tasks=self.state.tasks)
                 diff = self._diff_text()
-                context = {"task": self.state.task, "tests": last_test, "diff": diff[-12000:]}
+                context = {
+                    "user_goal": self.goal,
+                    "tasks": self.state.tasks,
+                    "tests": self.state.context.get("last_test", "No test has run yet."),
+                    "previous_review": self.state.context.get("last_review", "No review has run yet."),
+                    "diff": diff[-16000:],
+                }
                 ok, output, duration = self.runner.run("reviewer", self.reviewer_command, self._prompt("Reviewer", context))
                 if not ok:
-                    return self._stop("failed", f"reviewer failed: {output[-1000:]}")
+                    error = output[-4000:]
+                    self._remember(last_review=error)
+                    self._event("reviewing", "failed", output=error, duration_seconds=duration)
+                    self.state.current_task_index = max(0, len(self.state.tasks) - 1)
+                    continue
                 review = json_from_text(output)
                 review_decision = review.get("decision", review.get("verdict", ""))
                 accepted = str(review_decision).lower() in {"accept", "accepted", "approve", "approved"}
+                self._remember(last_review=json.dumps(review))
                 self._event("reviewing", "accepted" if accepted else "rejected", review=review, duration_seconds=duration)
-                if accepted:
-                    findings = review.get("findings", review.get("summary", "review completed"))
-                    if not isinstance(findings, str):
-                        findings = review.get("summary", "review completed")
-                    if not isinstance(findings, str):
-                        findings = "review completed"
-                    if self.deliver_changes:
-                        self._event("delivery", "started", dry_run=self.delivery_dry_run)
-                        delivery = deliver(
-                            self.repo,
-                            self.run_id,
-                            self.state.task["title"] if self.state.task else "accepted loop changes",
-                            "Accepted by the V0 loop.\n\n"
-                            f"Run: {self.run_id}\n\nReviewer findings:\n{findings}",
-                            self.deadline,
-                            base_branch=self.base_branch,
-                            dry_run=self.delivery_dry_run,
-                        )
-                        delivery_event = dict(delivery)
-                        delivery_event.pop("status", None)
-                        self._event("delivery", delivery["status"], **delivery_event)
-                        return self._stop(delivery["status"], delivery.get("pr_url", "delivery dry run complete"))
-                    return self._stop("accepted", findings)
-                last_review = json.dumps(review)
-                continue
-            return self._stop("max_iterations", f"maximum iterations reached ({self.max_iterations})")
+                if not accepted:
+                    self.state.current_task_index = max(0, len(self.state.tasks) - 1)
+                    continue
+                findings = review.get("findings", review.get("summary", "review completed"))
+                if not isinstance(findings, str):
+                    findings = review.get("summary", "review completed")
+                if not isinstance(findings, str):
+                    findings = "review completed"
+                if self.deliver_changes:
+                    self._event("delivery", "started", dry_run=self.delivery_dry_run)
+                    delivery = deliver(
+                        self.repo,
+                        self.run_id,
+                        self.goal or (self.state.task["title"] if self.state.task else "accepted loop changes"),
+                        "Accepted by the Loop V2 engine.\n\n"
+                        f"Run: {self.run_id}\n\nReviewer findings:\n{findings}",
+                        self.deadline,
+                        base_branch=self.base_branch,
+                        dry_run=self.delivery_dry_run,
+                    )
+                    delivery_event = dict(delivery)
+                    delivery_event.pop("status", None)
+                    self._event("delivery", delivery["status"], **delivery_event)
+                    return self._stop(delivery["status"], delivery.get("pr_url", "delivery dry run complete"))
+                return self._stop("accepted", findings)
         except (SafetyError, DeliveryError, ValueError, TimeoutError, subprocess.CalledProcessError) as exc:
             return self._stop("blocked", str(exc))
 

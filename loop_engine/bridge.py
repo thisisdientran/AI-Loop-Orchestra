@@ -44,7 +44,7 @@ def main() -> int:
             tester_command=f"{shlex.quote(sys.executable)} -m unittest discover -s tests",
             max_iterations=int(request.get("max_iterations", 3)),
             max_runtime_seconds=int(request.get("max_runtime_seconds", 1800)),
-            deliver_changes=bool(request.get("deliver", True)),
+            deliver_changes=bool(request.get("deliver", False)),
             delivery_dry_run=bool(request.get("delivery_dry_run", False)),
             base_branch=request.get("base_branch"),
             goal=str(request.get("goal", "")),

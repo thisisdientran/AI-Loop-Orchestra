@@ -8,6 +8,8 @@ class SafetyTests(unittest.TestCase):
         with self.assertRaises(SafetyError):
             validate_command("git reset --hard HEAD")
         with self.assertRaises(SafetyError):
+            validate_command("git commit -am 'role commit'")
+        with self.assertRaises(SafetyError):
             validate_command("git -C . reset --hard HEAD")
         with self.assertRaises(SafetyError):
             validate_command("/usr/bin/git --git-dir /tmp/repo reset --hard HEAD")

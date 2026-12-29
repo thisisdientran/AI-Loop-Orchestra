@@ -28,6 +28,9 @@ class RunState:
     status: str = "running"
     iteration: int = 0
     task: dict[str, Any] | None = None
+    tasks: list[dict[str, Any]] = field(default_factory=list)
+    current_task_index: int = 0
+    context: dict[str, Any] = field(default_factory=dict)
     events: list[dict[str, Any]] = field(default_factory=list)
     terminal_reason: str = ""
 
