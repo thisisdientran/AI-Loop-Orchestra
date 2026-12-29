@@ -18,7 +18,7 @@ def positive_int(value: str) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run a safe Planner -> Developer -> Tester -> Reviewer loop.")
+    parser = argparse.ArgumentParser(description="Run the bounded V3 autonomous engineering workflow.")
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     parser.add_argument("--planner-cmd", default=os.getenv("LOOP_PLANNER_CMD", DEFAULT_CODEX))
     parser.add_argument("--developer-cmd", default=os.getenv("LOOP_DEVELOPER_CMD", DEFAULT_CODEX))

@@ -13,6 +13,86 @@ class DeliveryError(RuntimeError):
     pass
 
 
+def _items(values: list[str], empty: str = "None reported.") -> str:
+    cleaned = [value.strip() for value in values if isinstance(value, str) and value.strip()]
+    return "\n".join(f"- {value}" for value in cleaned) if cleaned else f"- {empty}"
+
+
+def build_pr_body(
+    *,
+    run_id: str,
+    original_request: str,
+    mission_summary: str,
+    tasks: list[dict[str, Any]],
+    validations: list[str],
+    review: dict[str, Any],
+    discoveries: list[dict[str, Any]],
+    blockers: list[dict[str, Any]],
+    changed_files: list[str],
+) -> str:
+    """Render a stable, human-readable handoff from structured run state."""
+    completed = [
+        f"[{task.get('id', 'task')}] {task.get('title', 'Untitled task')}"
+        for task in tasks
+        if task.get("status") == "completed"
+    ]
+    findings = review.get("findings") or review.get("summary") or "No findings reported."
+    if not isinstance(findings, str):
+        findings = str(findings)
+    discovery_messages = [str(item.get("message", "")) for item in discoveries]
+    blocker_messages = [str(item.get("message", "")) for item in blockers]
+    comparison = [
+        f"{task.get('title', 'Untitled task')}: "
+        f"{', '.join(task.get('changed_files', [])) or 'validated without a task-specific file change'}"
+        for task in tasks
+        if task.get("status") == "completed"
+    ]
+    return "\n".join([
+        "## Mission",
+        "",
+        mission_summary.strip() or original_request.strip() or "Accepted engineering mission",
+        "",
+        "### Original request",
+        "",
+        original_request.strip() or "No original request was recorded.",
+        "",
+        "## Completed plan",
+        "",
+        _items(completed, "No tasks completed."),
+        "",
+        "## Validation",
+        "",
+        _items(validations, "No validation results recorded."),
+        "",
+        "## Independent review",
+        "",
+        f"- Outcome: {review.get('decision', 'unknown')}",
+        f"- Findings: {findings}",
+        "",
+        "## Discoveries",
+        "",
+        _items(discovery_messages),
+        "",
+        "## Blockers encountered",
+        "",
+        _items(blocker_messages),
+        "",
+        "## Changes relative to the original request",
+        "",
+        _items(comparison, "No completed task comparison recorded."),
+        "",
+        "### Changed files",
+        "",
+        _items(changed_files, "No changed files recorded."),
+        "",
+        "## Human approval gate",
+        "",
+        "This PR was prepared by Loop and is awaiting human approval. Loop did not merge or deploy it.",
+        "",
+        f"Run: `{run_id}`",
+    ])
+
+
 def _run(repo: Path, args: list[str], deadline: float) -> str:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
@@ -86,6 +166,8 @@ def deliver(
     base = base_branch or _base_branch(repo, deadline)
     if branch == base:
         raise DeliveryError("delivery requires the current branch to differ from the PR base branch")
+    _run(repo, ["git", "check-ref-format", f"refs/heads/{branch}"], deadline)
+    _run(repo, ["git", "check-ref-format", f"refs/heads/{base}"], deadline)
     paths, has_deletion = _changed_paths(repo, deadline)
     if not paths:
         raise DeliveryError("accepted run has no changes to deliver")
@@ -93,12 +175,12 @@ def deliver(
         raise SafetyError("delivery refuses to commit deleted files")
     validate_paths(paths, repo)
     _run(repo, ["git", "diff", "--check"], deadline)
+    _run(repo, ["git", "diff", "--cached", "--check"], deadline)
     commit_title = re.sub(r"\s+", " ", title).strip() or "accepted loop changes"
     commit_message = f"loop: {commit_title}"[:72]
     pr_title = commit_title[:256]
     commands = [
         ["git", "add", "--all"],
-        ["git", "diff", "--cached", "--check"],
         ["git", "commit", "-m", commit_message],
         ["git", "push", "--set-upstream", "origin", branch],
         ["gh", "pr", "create", "--base", base, "--head", branch, "--title", pr_title, "--body", body, "--no-maintainer-edit"],
