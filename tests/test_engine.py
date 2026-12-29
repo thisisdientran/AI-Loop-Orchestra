@@ -260,6 +260,17 @@ class LoopEngineTests(unittest.TestCase):
             self.assertTrue(events)
             self.assertEqual(events[-1]["status"], "accepted")
 
+    def test_reviewer_verdict_approved_is_accepted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            planner = "python3 -c \"print('{\\\"title\\\":\\\"task\\\"}')\""
+            developer = "python3 -c \"pass\""
+            reviewer = "python3 -c \"print('{\\\"verdict\\\":\\\"approved\\\",\\\"summary\\\":\\\"good\\\"}')\""
+            tester = "python3 -c \"pass\""
+            state = LoopEngine(repo, planner, developer, reviewer, tester, max_iterations=1, max_runtime_seconds=30).run()
+            self.assertEqual(state.status, "accepted")
+
 
 if __name__ == "__main__":
     unittest.main()

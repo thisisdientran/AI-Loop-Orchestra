@@ -35,6 +35,15 @@ changes, push the current non-default branch, and open a pull request for human
 review. The app stops after creating the pull request; it does not merge or deploy
 changes.
 
+To enable **Create a pull request when accepted**, make sure:
+
+- the GitHub CLI (`gh`) is installed and authenticated;
+- the repository has an `origin` remote; and
+- the current branch is different from the pull request's base branch.
+
+Disable **Create a pull request when accepted** to run the loop locally without
+committing, pushing, or opening a pull request for delivery.
+
 ## Run
 
 Python 3.11+ is required. The default Planner, Developer, and Reviewer commands use

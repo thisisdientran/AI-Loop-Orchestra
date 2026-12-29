@@ -248,7 +248,8 @@ class LoopEngine:
                 if not ok:
                     return self._stop("failed", f"reviewer failed: {output[-1000:]}")
                 review = json_from_text(output)
-                accepted = str(review.get("decision", "")).lower() in {"accept", "accepted", "approve", "approved"}
+                review_decision = review.get("decision", review.get("verdict", ""))
+                accepted = str(review_decision).lower() in {"accept", "accepted", "approve", "approved"}
                 self._event("reviewing", "accepted" if accepted else "rejected", review=review, duration_seconds=duration)
                 if accepted:
                     if self.deliver_changes:
