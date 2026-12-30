@@ -15,6 +15,7 @@ from .models import Mission, RunState, SpecialistAgent, Task
 from .runner import CommandRunner, run_check
 from .safety import SafetyError, validate_paths
 from .delivery import DeliveryError, build_pr_body, deliver
+from .token_usage import quality_benchmark, route_for
 
 
 SPECIALIST_FOCUS = {
@@ -168,6 +169,7 @@ class LoopEngine:
         self.goal = goal.strip()
         self.event_callback = event_callback
         self.specialist_commands = dict(specialist_commands or {})
+        self.context_mode = "balanced"
         self.run_id = run_id or datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:8]
         self.run_dir = self.repo / ".loop" / "runs" / self.run_id
         self.state = RunState(self.run_id, now())
@@ -214,6 +216,9 @@ class LoopEngine:
             "changes": self.state.changes,
             "review_results": self.state.review_results,
             "ux_reviews": self.state.ux_reviews,
+            "token_usage": self.state.token_usage,
+            "quality_benchmark": self.state.quality_benchmark,
+            "stop_guidance": self.state.stop_guidance,
         })
         self.state.events.append(event)
         self._save()
@@ -223,6 +228,38 @@ class LoopEngine:
     def _remember(self, **context: Any) -> None:
         self.state.context.update(context)
         self._save()
+
+    def _run_role(self, role: str, command: str, prompt: str, *, ui_heavy: bool = False) -> tuple[bool, str, float]:
+        route = route_for(role, ui_heavy=ui_heavy)
+        ok, output, duration = self.runner.run(role, command, prompt, model_route=route)
+        usage = dict(self.runner.last_usage)
+        usage["context_mode"] = self.context_mode
+        usage["sequence"] = len(self.state.token_usage) + 1
+        self.state.token_usage.append(usage)
+        self._save()
+        return ok, output, duration
+
+    def _stop_guidance(self, status: str, reason: str) -> dict[str, Any]:
+        guidance = {
+            "status": status,
+            "why": reason,
+            "preserved": "Run state, diagnostics, token log, and local changes remain in the run folder.",
+            "recoverable": status in {"max_iterations", "timed_out", "failed", "blocked", "rejected"},
+            "next_action": "Review the diagnostics and resume or start a smaller bounded run.",
+        }
+        if status == "accepted":
+            guidance.update(recoverable=False, next_action="Review the changes and final report.")
+        elif status == "awaiting_approval":
+            guidance.update(recoverable=False, next_action="Review the PR; merge and deploy remain human actions.")
+        elif status == "max_iterations":
+            guidance["next_action"] = "Review the remaining task and resume with a small additional iteration limit."
+        elif status == "timed_out":
+            guidance["next_action"] = "Reduce the goal or increase the runtime limit slightly, then resume."
+        elif "codex" in reason.lower() or "credit" in reason.lower() or "auth" in reason.lower():
+            guidance["next_action"] = "Check Codex availability, authentication, and credits before retrying."
+        elif status in {"blocked", "failed", "rejected"}:
+            guidance["next_action"] = "Open the blocker details, fix the named issue, then retry the affected task."
+        return guidance
 
     def _progress(self) -> dict[str, int]:
         completed = sum(task.get("status") == "completed" for task in self.state.tasks)
@@ -332,13 +369,23 @@ class LoopEngine:
         return task
 
     def _prompt(self, role: str, context: dict[str, Any]) -> str:
+        compact: dict[str, Any] = {}
+        for key, value in context.items():
+            if isinstance(value, str):
+                compact[key] = value if len(value) <= 5000 else value[-5000:]
+            elif isinstance(value, list):
+                # Keep current task and recent evidence; old history is already
+                # persisted in state and should not be resent on every retry.
+                compact[key] = value[-8:] if len(value) > 8 else value
+            else:
+                compact[key] = value
         return (
             f"You are the {role} in a small repository self-development loop.\n"
             f"Repository: {self.repo}\n"
             "Work only on the current task. Do not merge, deploy, push, reset, clean, "
             "modify secrets, or make destructive changes.\n"
             "Return exactly one JSON object and no markdown.\n\n"
-            + json.dumps(context, indent=2)
+            + json.dumps(compact, indent=2)
         )
 
     def _command_for_specialist(self, specialist: str) -> str:
@@ -353,10 +400,11 @@ class LoopEngine:
     def _run_ux_role(self, phase: str, task: dict[str, Any], context: dict[str, Any]) -> tuple[bool, dict[str, Any] | str]:
         self._start_work(phase, "ux-designer", task)
         self._event(phase, "started", task_id=task["id"], task=task)
-        ok, output, duration = self.runner.run(
+        ok, output, duration = self._run_role(
             "ux-designer",
             self._command_for_specialist("ux-designer"),
             self._prompt("UX/UI Designer", context),
+            ui_heavy=True,
         )
         validate_paths(self._changed_paths(), self.repo)
         if not ok:
@@ -445,6 +493,7 @@ class LoopEngine:
     def _finish(self, status: str, reason: str) -> None:
         self.state.status = status
         self.state.terminal_reason = reason
+        self.state.stop_guidance = self._stop_guidance(status, reason)
         self.state.active_work = None
         for agent in self.state.agents:
             if agent["status"] == "working":
@@ -473,6 +522,16 @@ class LoopEngine:
             "pr_url": (self.state.context.get("delivery") or {}).get("pr_url"),
             "finished_at": now(),
         }
+        tests_passed = sum(
+            1 for event in self.state.events
+            if event.get("phase") == "testing" and event.get("status") == "passed"
+        )
+        self.state.quality_benchmark = quality_benchmark(
+            self.state.token_usage,
+            accepted=accepted,
+            tests_passed=tests_passed,
+            review_passed=bool(self.state.review_results and self.state.review_results[-1].get("decision") == "accepted"),
+        )
         self._save()
         report = {
             "run_id": self.state.run_id,
@@ -493,6 +552,10 @@ class LoopEngine:
             "ux_reviews": self.state.ux_reviews,
             "final_outcome": self.state.final_outcome,
             "changed_paths": changed_paths,
+            "stop_guidance": self.state.stop_guidance,
+            "token_usage": self.state.token_usage,
+            "quality_benchmark": self.state.quality_benchmark,
+            "context_mode": self.context_mode,
         }
         self.run_dir.joinpath("report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         lines = [f"# Loop run {self.run_id}", "", f"- Status: **{status}**", f"- Reason: {reason}", f"- Iterations: {self.state.iteration}", ""]
@@ -502,7 +565,7 @@ class LoopEngine:
             lines += ["## Backlog", ""]
             lines += [f"- [{task.get('status', 'pending')}] {task.get('id', '')}: {task.get('title', '')}" for task in self.state.tasks]
             lines.append("")
-        lines += ["## Changed paths\n", *[f"- `{path}`" for path in report["changed_paths"]], "", "## Event summary\n"]
+        lines += ["## Token usage\n", f"- Total: **{self.state.quality_benchmark.get('actual_tokens', 0)}**", f"- Estimated saved: **{self.state.quality_benchmark.get('estimated_tokens_saved', 0)}** ({self.state.quality_benchmark.get('estimated_savings_percent', 0)}%)", "", "## Next action\n", self.state.stop_guidance.get("next_action", "Review the report."), "", "## Changed paths\n", *[f"- `{path}`" for path in report["changed_paths"]], "", "## Event summary\n"]
         lines += [f"- {event['phase']}: {event['status']}" for event in self.state.events]
         self.run_dir.joinpath("report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -546,7 +609,7 @@ class LoopEngine:
         try:
             self._start_work("planning", "planner")
             self._event("planning", "started", mission=self.state.mission)
-            ok, output, duration = self.runner.run(
+            ok, output, duration = self._run_role(
                 "planner",
                 self.planner_command,
                 self._prompt("Planner", {
@@ -654,10 +717,11 @@ class LoopEngine:
                         "Implement only this task, report discoveries and blockers, "
                         "and preserve repository safety boundaries."
                     )
-                    ok, output, duration = self.runner.run(
+                    ok, output, duration = self._run_role(
                         specialist,
                         self._command_for_specialist(specialist),
                         self._prompt(role_name, context),
+                        ui_heavy=self._requires_ux_review(self.state.task),
                     )
                     validate_paths(self._changed_paths(), self.repo)
                     if not ok:
@@ -681,7 +745,7 @@ class LoopEngine:
 
                     self._start_work("testing", "tester", self.state.task)
                     self._event("testing", "started", iteration=self.state.iteration, task_index=self.state.current_task_index, task_id=self.state.task["id"])
-                    ok, output, duration = run_check(self.repo, self.tester_command, self.deadline)
+                    ok, output, duration = self._run_role("tester", self.tester_command, "")
                     validate_paths(self._changed_paths(), self.repo)
                     test_output = output[-4000:]
                     self._remember(last_test=test_output)
@@ -760,7 +824,7 @@ class LoopEngine:
                     "previous_review": self.state.context.get("last_review", "No review has run yet."),
                     "diff": diff[-16000:],
                 }
-                ok, output, duration = self.runner.run("reviewer", self.reviewer_command, self._prompt("Reviewer", context))
+                ok, output, duration = self._run_role("reviewer", self.reviewer_command, self._prompt("Reviewer", context))
                 validate_paths(self._changed_paths(), self.repo)
                 if not ok:
                     error = output[-4000:]
