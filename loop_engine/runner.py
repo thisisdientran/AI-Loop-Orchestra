@@ -8,6 +8,14 @@ from pathlib import Path
 from .safety import SafetyError, validate_command
 
 
+def _text(value: str | bytes | None) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value
+
+
 class CommandRunner:
     def __init__(self, repo: Path, deadline: float):
         self.repo = repo
@@ -30,11 +38,12 @@ class CommandRunner:
                 env=None,
             )
         except subprocess.TimeoutExpired as exc:
-            output = (exc.stdout or "") + (exc.stderr or "")
+            output = _text(exc.stdout) + _text(exc.stderr)
             return False, f"{output}\n{role} timed out", time.monotonic() - started
-        output = result.stdout
-        if result.stderr:
-            output += "\n[stderr]\n" + result.stderr
+        output = _text(result.stdout)
+        stderr = _text(result.stderr)
+        if stderr:
+            output += "\n[stderr]\n" + stderr
         return result.returncode == 0, output.strip(), time.monotonic() - started
 
 

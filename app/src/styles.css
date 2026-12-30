@@ -144,14 +144,16 @@ textarea:focus, input:focus { border-color: #6e9e83; box-shadow: 0 0 0 3px rgba(
 .evidence-list > div { display: flex; gap: 9px; padding: 8px 0; border-top: 1px solid #edf0ec; min-width: 0; }
 .evidence-list > div:first-child { border-top: 0; }
 .evidence-list strong, .evidence-list small { display: block; }
-.evidence-list strong { font-size: 10px; }
+.evidence-list strong { font-size: 10px; line-height: 1.35; overflow-wrap: anywhere; }
 .evidence-list small { margin-top: 3px; color: #818c84; font-size: 8px; line-height: 1.4; overflow-wrap: anywhere; }
 
 .active-card { position: relative; overflow: hidden; background: #f8fbf7; }
 .active-card .active-pulse { position: absolute; right: -20px; top: -20px; width: 90px; height: 90px; display: grid; place-items: center; border-radius: 50%; background: #e5f4e9; }
 .active-card .active-pulse i { width: 10px; height: 10px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 8px rgba(23,107,69,.1); animation: blink 1.2s infinite; }
-.active-card h2 { max-width: 215px; margin: 10px 0 5px; font: 600 18px/1.2 Georgia, serif; }
-.active-card p { margin: 0; color: #768179; font-size: 10px; text-transform: capitalize; }
+.active-card h2 { max-width: 215px; margin: 10px 0 8px; font: 600 18px/1.2 Georgia, serif; overflow-wrap: anywhere; }
+.active-card p { margin: 0; color: #768179; font-size: 10px; }
+.active-card .active-phase { max-width: 230px; color: var(--green); font-weight: 800; line-height: 1.4; }
+.active-card .active-agent { max-width: 230px; margin-top: 4px; color: #7f8982; font-size: 9px; line-height: 1.4; overflow-wrap: anywhere; }
 .active-task { display: inline-block; margin-top: 12px; padding: 4px 7px; border-radius: 4px; color: var(--green); background: var(--green-soft); font-size: 8px; font-weight: 800; text-transform: uppercase; }
 .agent-list { display: grid; }
 .agent-row { display: flex; align-items: center; gap: 9px; padding: 8px 0; border-top: 1px solid #edf0ec; }

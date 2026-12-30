@@ -51,7 +51,7 @@ def main() -> int:
             event_callback=on_event,
             specialist_commands={
                 role: command(codex, "workspace-write")
-                for role in ("backend", "frontend", "ui", "ui-specialist", "research", "qa", "docs", "security")
+                for role in ("backend", "frontend", "ui", "ui-specialist", "ux-designer", "research", "qa", "docs", "security")
             },
         )
         state = engine.run()

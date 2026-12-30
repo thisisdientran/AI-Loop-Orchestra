@@ -21,6 +21,8 @@ class Task:
     dependencies: list[str] = field(default_factory=list)
     status: str = "pending"
     assigned_specialist: str = "developer"
+    ux_review_required: bool = False
+    ux_requirements: list[str] = field(default_factory=list)
     attempts: int = 0
     discoveries: list[str] = field(default_factory=list)
     blockers: list[str] = field(default_factory=list)
@@ -68,6 +70,7 @@ class RunState:
     blockers: list[dict[str, Any]] = field(default_factory=list)
     changes: list[dict[str, Any]] = field(default_factory=list)
     review_results: list[dict[str, Any]] = field(default_factory=list)
+    ux_reviews: list[dict[str, Any]] = field(default_factory=list)
     final_outcome: dict[str, Any] | None = None
     context: dict[str, Any] = field(default_factory=dict)
     events: list[dict[str, Any]] = field(default_factory=list)
