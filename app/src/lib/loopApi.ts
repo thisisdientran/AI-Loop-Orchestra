@@ -128,7 +128,109 @@ export type LoopState = MissionSnapshot & {
 export type BridgeMessage =
   | { type: "event"; event: LoopEvent }
   | { type: "complete"; state: LoopState }
+  | { type: "continuous_event"; event: ContinuousEvent }
+  | { type: "continuous_complete"; snapshot: ContinuousSnapshot }
+  | { type: "continuous_snapshot"; snapshot: ContinuousSnapshot }
   | { type: "error"; message: string };
+export type ContinuousRunSummary = { run_id: string; status: string; updated_at: string; completed_cycles: number; max_cycles: number; terminal_reason: string };
+
+export type ContinuousPresetId = "quick" | "balanced" | "thorough" | "custom";
+export type ContinuousPreset = {
+  id: Exclude<ContinuousPresetId, "custom">;
+  label: string;
+  max_cycles: number;
+  max_runtime_seconds: number;
+  per_mission_attempts: number;
+  guidance: string;
+};
+export const CONTINUOUS_PRESETS: readonly ContinuousPreset[] = [
+  { id: "quick", label: "Quick", max_cycles: 2, max_runtime_seconds: 1800, per_mission_attempts: 2, guidance: "Try this first for a new repository, demo, or quick health pass." },
+  { id: "balanced", label: "Balanced", max_cycles: 5, max_runtime_seconds: 7200, per_mission_attempts: 3, guidance: "Recommended for most product work; balances coverage and review size." },
+  { id: "thorough", label: "Thorough", max_cycles: 10, max_runtime_seconds: 21600, per_mission_attempts: 5, guidance: "Use with healthy validation and time to review a larger change set." },
+] as const;
+
+export type SignalSource = {
+  id: string; kind: string; label: string; available: boolean;
+  observed_at: string; diagnostic: string;
+};
+export type SignalObservation = {
+  id: string; source_id: string; kind: string; summary: string; observed_at: string;
+  evidence: Record<string, unknown>; severity: string; fingerprint: string;
+};
+export type ImprovementOpportunity = {
+  id: string; fingerprint: string; title: string; description: string;
+  source_observation_ids: string[]; acceptance_evidence: string[];
+  priority: number; confidence: number; created_at: string;
+  assigned_specialist: string; status: string;
+};
+export type ImprovementDecision = {
+  action: "improve" | "no_action" | string;
+  decided_at: string;
+  opportunity_id?: string | null;
+  goal?: Record<string, unknown> | null;
+  reason_code: string;
+  rationale: {
+    summary: string; evidence_observation_ids: string[];
+    confidence: number; factors: Record<string, unknown>;
+  };
+};
+export type ImprovementCycle = {
+  cycle_id: string; observed_at: string; status: string;
+  sources: SignalSource[]; observations: SignalObservation[];
+  opportunities: ImprovementOpportunity[];
+  decision?: ImprovementDecision | null;
+  execution?: ({ mission?: LoopState } & Record<string, unknown>) | null;
+  evaluation?: Record<string, unknown> | null;
+  next_step?: Record<string, unknown> | null;
+  diagnostic?: string;
+};
+export type ContinuousControlEvent = {
+  action: string; at: string; actor?: string; opportunity_id?: string;
+  max_cycles?: number; max_runtime_seconds?: number; per_mission_attempts?: number;
+};
+export type ContinuousRun = {
+  run_id: string; started_at: string; updated_at: string; status: string;
+  preset: ContinuousPresetId; guidance: string;
+  max_cycles: number; max_runtime_seconds: number; per_mission_attempts: number;
+  cycle_ids: string[]; active_cycle_id?: string | null; completed_cycles: number;
+  terminal_reason: string; elapsed_runtime_seconds: number;
+  control_events: ContinuousControlEvent[];
+  selected_local_sources: string[];
+  prepare_pull_request: boolean;
+  per_cycle_runtime_seconds: number;
+  pause_before_cycle: boolean;
+};
+export type ContinuousSnapshot = {
+  schema_version: 1; mode: "continuous"; run: ContinuousRun; phase: string;
+  signal_coverage: SignalSource[]; observations: SignalObservation[];
+  ranked_opportunities: ImprovementOpportunity[];
+  selection?: ImprovementDecision | null;
+  cycle_progress: { completed: number; limit: number; active_cycle_id?: string | null };
+  nested_v3_work?: ({ mission?: LoopState } & Record<string, unknown>) | null;
+  evaluation?: Record<string, unknown> | null; history: ImprovementCycle[];
+  remaining_budget: { cycles: number; runtime_seconds: number; per_mission_attempts: number };
+  terminal_reason: string; next_proposal?: Record<string, unknown> | null;
+  recoverable: boolean;
+};
+export type ContinuousEvent = {
+  type: string; at: string; run: ContinuousRun; cycle?: ImprovementCycle | null;
+  remaining_budget: ContinuousSnapshot["remaining_budget"];
+};
+
+export type OneTimeLoopRequest = {
+  repo: string; mode?: "one_time"; goal: string; max_iterations: number;
+  max_runtime_seconds: number; deliver: boolean;
+};
+export type ContinuousLoopRequest = {
+  repo: string; mode: "continuous"; preset: ContinuousPresetId;
+  max_cycles?: number; max_runtime_seconds?: number; per_mission_attempts?: number; per_cycle_runtime_seconds?: number;
+  selected_local_sources?: string[]; product_direction?: string; prepare_pull_request?: boolean;
+  pause_before_cycle?: boolean; run_id?: string;
+};
+export type ContinuousControl =
+  | { control: "pause" | "resume" | "stop_after_cycle" | "end_now"; payload?: Record<string, never> }
+  | { control: "override_opportunity"; payload: { opportunity_id: string } }
+  | { control: "change_limits"; payload: { max_cycles?: number; max_runtime_seconds?: number; per_mission_attempts?: number; per_cycle_runtime_seconds?: number } };
 
 export async function chooseRepository(): Promise<string | null> {
   const selected = await open({ directory: true, multiple: false, title: "Choose a repository" });
@@ -139,14 +241,35 @@ export async function subscribeToLoop(handler: (message: BridgeMessage) => void)
   return listen<BridgeMessage>("loop-event", (event) => handler(event.payload));
 }
 
-export async function startLoop(request: {
-  repo: string;
-  goal: string;
-  max_iterations: number;
-  max_runtime_seconds: number;
-  deliver: boolean;
-}): Promise<void> {
+export async function startLoop(request: OneTimeLoopRequest | ContinuousLoopRequest): Promise<void> {
   await invoke("start_loop", { request });
+}
+
+export async function discoverSignalSources(repo: string): Promise<SignalSource[]> {
+  const response = await invoke<{ type: "signal_sources"; sources: SignalSource[] }>("discover_signal_sources", { request: { action: "signal_sources", repo } });
+  return response.sources;
+}
+
+export async function listContinuousRuns(repo: string): Promise<ContinuousRunSummary[]> {
+  const response = await invoke<{ type: "continuous_runs"; runs: ContinuousRunSummary[] }>("list_continuous_runs", { request: { action: "list_runs", repo } });
+  return response.runs;
+}
+
+export async function controlContinuousRun(
+  repo: string, runId: string, control: ContinuousControl,
+): Promise<ContinuousSnapshot> {
+  const response = await invoke<{ type: "continuous_snapshot"; snapshot: ContinuousSnapshot }>(
+    "control_continuous_run",
+    { request: { action: "control", repo, run_id: runId, control: control.control, payload: control.payload || {} } },
+  );
+  return response.snapshot;
+}
+
+export async function recoverContinuousRun(repo: string, runId: string): Promise<ContinuousSnapshot> {
+  const response = await invoke<{ type: "continuous_snapshot"; snapshot: ContinuousSnapshot }>(
+    "recover_continuous_run", { request: { action: "snapshot", repo, run_id: runId } },
+  );
+  return response.snapshot;
 }
 
 export async function openPullRequest(url: string): Promise<void> {

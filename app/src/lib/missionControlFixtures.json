@@ -60,5 +60,64 @@
     "changes": [{ "path": "README.md", "task_id": "SHIP-1" }],
     "review_results": [{ "decision": "accepted", "findings": "Ready for human review" }],
     "pr_url": "https://github.example/pull/73"
+  },
+  "continuous": {
+    "preview_states": ["setup", "empty", "observing", "deciding", "working", "evaluating", "paused", "completed", "cycle_limit", "time_limit", "blocked", "no_action", "regression", "cancelled", "awaiting_approval"],
+    "preview_query": "?fixture=<state>",
+    "review_viewports": [320, 768, 1440],
+    "setup": {
+      "mode": "continuous",
+      "preset": "balanced",
+      "max_cycles": 5,
+      "max_runtime_seconds": 7200,
+      "per_mission_attempts": 3,
+      "selected_local_sources": ["repository", "test_health", "prior_loop_runs"],
+      "external_sources_enabled": false
+    },
+    "base_snapshot": {
+      "schema_version": 1,
+      "mode": "continuous",
+      "run": { "run_id": "continuous-fixture", "started_at": "2026-12-30T08:00:00Z", "updated_at": "2026-12-30T08:12:00Z", "status": "running", "preset": "balanced", "guidance": "Recommended for most product work", "max_cycles": 5, "max_runtime_seconds": 7200, "per_mission_attempts": 3, "cycle_ids": ["CYCLE-001"], "active_cycle_id": "CYCLE-001", "completed_cycles": 0, "terminal_reason": "", "elapsed_runtime_seconds": 720, "control_events": [] },
+      "phase": "observing",
+      "signal_coverage": [
+        { "id": "repository", "kind": "repository_state", "label": "Repository state", "available": true, "observed_at": "2026-12-30T08:01:00Z", "diagnostic": "" },
+        { "id": "test_health", "kind": "test_health", "label": "Test health", "available": true, "observed_at": "2026-12-30T08:02:00Z", "diagnostic": "" },
+        { "id": "prior_loop_runs", "kind": "loop_outcomes", "label": "Prior Loop outcomes", "available": false, "observed_at": "2026-12-30T08:02:00Z", "diagnostic": "No prior report was available." }
+      ],
+      "observations": [{ "id": "OBS-1", "source_id": "test_health", "kind": "test_health", "summary": "A focused accessibility check is missing", "observed_at": "2026-12-30T08:02:00Z", "evidence": { "check": "keyboard" }, "severity": "warning", "fingerprint": "fixture-accessibility" }],
+      "ranked_opportunities": [{ "id": "OPP-1", "fingerprint": "fixture-accessibility", "title": "Add deterministic keyboard coverage", "description": "Protect the primary setup flow with keyboard evidence.", "source_observation_ids": ["OBS-1"], "acceptance_evidence": ["Keyboard checks pass"], "priority": 1, "confidence": 0.88, "created_at": "2026-12-30T08:03:00Z", "assigned_specialist": "frontend", "status": "eligible" }],
+      "selection": null,
+      "cycle_progress": { "completed": 0, "limit": 5, "active_cycle_id": "CYCLE-001" },
+      "nested_v3_work": null,
+      "evaluation": null,
+      "history": [],
+      "remaining_budget": { "cycles": 5, "runtime_seconds": 6480, "per_mission_attempts": 3 },
+      "terminal_reason": "",
+      "next_proposal": null,
+      "recoverable": true
+    },
+    "phases": {
+      "empty": { "phase": "ready", "status": "idle", "message": "No signals have been inspected." },
+      "observing": { "phase": "observing", "status": "running", "coverage": "2 of 3 available" },
+      "deciding": { "phase": "deciding", "status": "running", "chosen": "OPP-1", "alternatives": ["OPP-2", "OPP-3"] },
+      "working": { "phase": "working", "status": "running", "workflow": "v3_planner_specialist_tester_ux_reviewer", "active_task": "UI-1" },
+      "evaluating": { "phase": "evaluated", "status": "running", "classification": "improved", "evidence": "Proxy evidence: keyboard checks pass" },
+      "paused": { "phase": "paused", "status": "paused", "reason": "pause requested", "preserved": "cycle evidence and local changes" }
+    },
+    "terminal_states": {
+      "completed": { "status": "completed", "terminal_reason": "all supported opportunities handled", "recoverable": false },
+      "cycle_limit": { "status": "cycle_limit", "terminal_reason": "maximum cycles reached (5)", "recoverable": false },
+      "time_limit": { "status": "runtime_limit", "terminal_reason": "maximum continuous runtime reached", "recoverable": false },
+      "blocked": { "status": "blocking_failure", "terminal_reason": "selected improvement has no structured goal", "recoverable": false },
+      "no_action": { "status": "no_action", "terminal_reason": "no supported opportunity", "recoverable": false },
+      "regression": { "status": "regressed", "terminal_reason": "evaluation classified the change as regressed", "recoverable": false },
+      "cancelled": { "status": "cancelled", "terminal_reason": "cancellation requested", "recoverable": false },
+      "awaiting_approval": { "status": "completed", "terminal_reason": "approval boundary reached", "recoverable": false }
+    },
+    "controls": {
+      "pause_requested": { "action": "pause", "at": "2026-12-30T08:05:00Z", "actor": "user" },
+      "stop_after_cycle": { "action": "stop_after_cycle", "at": "2026-12-30T08:06:00Z", "actor": "user" },
+      "end_now": { "action": "end_now", "at": "2026-12-30T08:07:00Z", "actor": "user" }
+    }
   }
 }
