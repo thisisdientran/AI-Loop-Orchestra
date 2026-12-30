@@ -92,6 +92,10 @@ def task_from_plan(plan: dict[str, Any], index: int = 0) -> Task:
     if not isinstance(ux_review_required, bool):
         raise ValueError("planner ux_review_required must be a boolean")
     ux_requirements = _string_list(plan.get("ux_requirements", []), "ux_requirements")
+    # UX is an expensive specialist pass. Require an explicit UI review flag;
+    # generic blocker tasks must not recursively activate the UX agent.
+    if specialist.strip().lower() == "ux-designer" and not ux_review_required:
+        specialist = "developer"
     return Task(
         title.strip(), description, criteria, id=task_id, priority=priority,
         dependencies=dependencies, assigned_specialist=specialist.strip(),
@@ -238,6 +242,20 @@ class LoopEngine:
         self.state.token_usage.append(usage)
         self._save()
         return ok, output, duration
+
+    def _provider_blocker(self) -> str:
+        kind = getattr(self.runner, "last_error_kind", "")
+        return kind if kind in {"timeout", "credits", "authentication"} else ""
+
+    def _provider_failure(self, role: str, output: str) -> str:
+        kind = self._provider_blocker()
+        if kind == "timeout":
+            return f"{role} timed out after the per-agent limit; no automatic retry was started."
+        if kind == "credits":
+            return f"{role} could not run because the Codex workspace is out of credits."
+        if kind == "authentication":
+            return f"{role} could not run because Codex authentication is unavailable."
+        return output[-1000:]
 
     def _stop_guidance(self, status: str, reason: str) -> dict[str, Any]:
         guidance = {
@@ -408,7 +426,7 @@ class LoopEngine:
         )
         validate_paths(self._changed_paths(), self.repo)
         if not ok:
-            error = output[-4000:]
+            error = self._provider_failure("UX Designer", output)
             blocker = {"message": error, "task_id": task["id"], "agent_id": "ux-designer", "at": now()}
             self.state.blockers.append(blocker)
             task["blockers"].append(error)
@@ -614,25 +632,25 @@ class LoopEngine:
                 self.planner_command,
                 self._prompt("Planner", {
                     "instruction": (
-                        "Inspect the repository and break the goal into 1-5 small, ordered, useful tasks. "
+                        "Inspect only the files needed to plan the goal and break it into 1-5 small, ordered, useful tasks. "
                         "Return a JSON object with a mission_summary and a tasks array. Each task needs a stable id, "
                         "integer priority, title, description, acceptance_criteria, dependencies (task IDs), and "
                         "assigned_specialist. For UI-heavy tasks, set ux_review_required to true and include initial "
                         "ux_requirements when known; this adds a UX Designer planning pass and visual UX gate before "
-                        "the task can complete. Assign ux-designer to focused UX inspection/planning tasks. "
-                        "Use one task only when the goal is already small."
+                        "the task can complete. Do not assign ux-designer to backend, diagnostics, or generic blocker tasks. "
+                        "Use one task only when the goal is already small. Return concise JSON only, with no logs or repository dump, and no more than 1,500 words."
                     ),
                     "user_goal": self.goal,
                 }),
             )
             validate_paths(self._changed_paths(), self.repo)
             if not ok:
-                error = f"planner failed: {output[-1000:]}"
+                error = f"planner failed: {self._provider_failure('Planner', output)}"
                 blocker = {"message": error, "task_id": None, "agent_id": "planner", "at": now()}
                 self.state.blockers.append(blocker)
                 self._event("planning", "failed", blocker=blocker, duration_seconds=duration)
                 self._end_work("planner", "failed")
-                return self._stop("failed", error)
+                return self._stop("blocked" if self._provider_blocker() else "failed", error)
             plan = json_from_text(output, preferred_key="tasks")
             tasks = tasks_from_plan(plan)
             mission_summary = plan.get("mission_summary", self.goal)
@@ -690,6 +708,8 @@ class LoopEngine:
                             ),
                         })
                         if not ux_ok:
+                            if self._provider_blocker():
+                                return self._stop("blocked", str(ux_result))
                             self._reprioritize_task(self.state.task, str(ux_result), "ux_planning_failure")
                             continue
                         requirements = ux_result.get("ux_requirements", []) if isinstance(ux_result, dict) else []
@@ -725,13 +745,15 @@ class LoopEngine:
                     )
                     validate_paths(self._changed_paths(), self.repo)
                     if not ok:
-                        error = output[-4000:]
+                        error = self._provider_failure(role_name, output)
                         self._remember(last_developer_error=error)
                         blocker = {"message": error, "task_id": self.state.task["id"], "agent_id": specialist, "at": now()}
                         self.state.blockers.append(blocker)
                         self.state.task["blockers"].append(error)
                         self._event("development", "failed", output=error, blocker=blocker, duration_seconds=duration)
                         self._end_work(specialist, "failed")
+                        if self._provider_blocker():
+                            return self._stop("blocked", error)
                         self._reprioritize_task(self.state.task, error, "developer_failure")
                         continue
                     self._remember(last_developer_error="No developer failure on the latest attempt.")
@@ -775,6 +797,8 @@ class LoopEngine:
                             ),
                         })
                         if not ux_ok:
+                            if self._provider_blocker():
+                                return self._stop("blocked", str(ux_result))
                             self._reprioritize_task(self.state.task, str(ux_result), "ux_review_failure")
                             continue
                         decision = str(ux_result.get("decision", ux_result.get("verdict", ""))).lower() if isinstance(ux_result, dict) else ""
@@ -827,13 +851,13 @@ class LoopEngine:
                 ok, output, duration = self._run_role("reviewer", self.reviewer_command, self._prompt("Reviewer", context))
                 validate_paths(self._changed_paths(), self.repo)
                 if not ok:
-                    error = output[-4000:]
+                    error = self._provider_failure("Reviewer", output)
                     self._remember(last_review=error)
                     blocker = {"message": error, "task_id": None, "agent_id": "reviewer", "at": now()}
                     self.state.blockers.append(blocker)
                     self._event("reviewing", "failed", output=error, blocker=blocker, duration_seconds=duration)
                     self._end_work("reviewer", "failed")
-                    return self._stop("failed", f"reviewer failed: {error}")
+                    return self._stop("blocked" if self._provider_blocker() else "failed", f"reviewer failed: {error}")
                 review = json_from_text(output)
                 review_decision = review.get("decision", review.get("verdict", ""))
                 if not isinstance(review_decision, str) or review_decision.lower() not in {

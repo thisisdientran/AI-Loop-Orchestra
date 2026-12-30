@@ -50,6 +50,7 @@ TERMINAL_STATUSES = {
     "cancelled", "ended", "stopped", "cycle_limit", "runtime_limit",
     "no_action", "regressed", "blocking_failure", "awaiting_approval",
 }
+STALE_RUN_SECONDS = 120
 
 
 def preset_catalog() -> list[dict[str, Any]]:
@@ -163,6 +164,17 @@ def continuous_snapshot(repo: Path, run_id: str) -> dict[str, Any]:
             cycles.append({"cycle_id": cycle_id, "status": "unavailable", "diagnostic": "Persisted cycle data could not be recovered."})
     current = next((item for item in reversed(cycles) if item.get("cycle_id") == state.active_cycle_id), None)
     latest = current or (cycles[-1] if cycles else None)
+    execution = (latest or {}).get("execution") or {}
+    nested_mission = execution.get("mission")
+    progress_event = execution.get("mission_progress") or {}
+    progress_snapshot = progress_event.get("snapshot") if isinstance(progress_event, dict) else None
+    if not nested_mission and isinstance(progress_snapshot, dict):
+        nested_mission = {
+            **progress_snapshot,
+            "phase": progress_event.get("phase", "working"),
+            "status": "running",
+            "run_id": progress_snapshot.get("mission", {}).get("run_id") if isinstance(progress_snapshot.get("mission"), dict) else None,
+        }
     token_usage: list[dict[str, Any]] = []
     quality_reports: list[dict[str, Any]] = []
     for cycle in cycles:
@@ -174,6 +186,11 @@ def continuous_snapshot(repo: Path, run_id: str) -> dict[str, Any]:
     baseline = sum(int(item.get("baseline_tokens_estimate", 0)) for item in quality_reports)
     saved = sum(int(item.get("estimated_tokens_saved", 0)) for item in quality_reports)
     remaining_seconds = max(0, int(state.max_runtime_seconds - state.elapsed_runtime_seconds))
+    try:
+        stale_seconds = max(0, int((datetime.now(timezone.utc) - datetime.fromisoformat(state.updated_at)).total_seconds()))
+    except (TypeError, ValueError):
+        stale_seconds = 0
+    stalled = state.status == "running" and stale_seconds >= STALE_RUN_SECONDS
     phase = "ready"
     if latest:
         if latest.get("evaluation") is not None:
@@ -202,7 +219,7 @@ def continuous_snapshot(repo: Path, run_id: str) -> dict[str, Any]:
             "limit": state.max_cycles,
             "active_cycle_id": state.active_cycle_id,
         },
-        "nested_v3_work": (latest or {}).get("execution"),
+        "nested_v3_work": ({**execution, "mission": nested_mission} if execution or nested_mission else None),
         "evaluation": (latest or {}).get("evaluation"),
         "history": cycles,
         "remaining_budget": {
@@ -213,6 +230,8 @@ def continuous_snapshot(repo: Path, run_id: str) -> dict[str, Any]:
         "terminal_reason": state.terminal_reason,
         "next_proposal": (latest or {}).get("next_step"),
         "recoverable": state.status in {"running", "paused"},
+        "stalled": stalled,
+        "stale_seconds": stale_seconds,
         "token_usage": token_usage,
         "quality_benchmark": {
             "actual_tokens": actual,
@@ -226,7 +245,7 @@ def continuous_snapshot(repo: Path, run_id: str) -> dict[str, Any]:
             "why": state.terminal_reason,
             "preserved": "Cycle evidence, diagnostics, token logs, and local changes remain persisted.",
             "recoverable": state.status in {"running", "paused", "cycle_limit", "runtime_limit", "blocking_failure"},
-            "next_action": "Review diagnostics and resume or start a smaller bounded run." if state.status != "completed" else "Review the completed cycle evidence.",
+            "next_action": "Recover the stalled run, then resume after checking Codex credits/authentication." if stalled else ("Review diagnostics and resume or start a smaller bounded run." if state.status != "completed" else "Review the completed cycle evidence."),
         },
     }
 
@@ -238,8 +257,8 @@ def apply_control(repo: Path, run_id: str, action: str, payload: dict[str, Any] 
         state = store.load(run_id)
     except FileNotFoundError as exc:
         raise ValueError(f"continuous run '{run_id}' was not found") from exc
-    if action not in {"pause", "resume", "stop_after_cycle", "end_now", "override_opportunity", "change_limits"}:
-        raise ValueError("action must be pause, resume, stop_after_cycle, end_now, override_opportunity, or change_limits")
+    if action not in {"pause", "resume", "recover_stalled", "stop_after_cycle", "end_now", "override_opportunity", "change_limits"}:
+        raise ValueError("action must be pause, resume, recover_stalled, stop_after_cycle, end_now, override_opportunity, or change_limits")
     if state.status in TERMINAL_STATUSES:
         raise ValueError(f"continuous run is terminal ({state.status}); no further controls can be applied")
     if action == "resume" and state.status != "paused":
@@ -254,6 +273,15 @@ def apply_control(repo: Path, run_id: str, action: str, payload: dict[str, Any] 
     elif action == "resume":
         state.status = "running"
         state.terminal_reason = ""
+    elif action == "recover_stalled":
+        try:
+            stale_seconds = int((datetime.now(timezone.utc) - datetime.fromisoformat(state.updated_at)).total_seconds())
+        except (TypeError, ValueError):
+            stale_seconds = 0
+        if state.status != "running" or stale_seconds < STALE_RUN_SECONDS:
+            raise ValueError("run is not stale enough to recover safely")
+        state.status = "paused"
+        state.terminal_reason = "run recovered after no progress was recorded for two minutes"
     elif action == "end_now":
         state.status = "ended"
         state.terminal_reason = "ended by user"

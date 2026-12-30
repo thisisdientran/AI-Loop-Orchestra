@@ -230,6 +230,7 @@ export type ContinuousSnapshot = {
   remaining_budget: { cycles: number; runtime_seconds: number; per_mission_attempts: number };
   terminal_reason: string; next_proposal?: Record<string, unknown> | null;
   recoverable: boolean;
+  stalled?: boolean; stale_seconds?: number;
   token_usage?: TokenUsageRecord[];
   quality_benchmark?: QualityBenchmark;
   stop_guidance?: StopGuidance;
@@ -250,7 +251,7 @@ export type ContinuousLoopRequest = {
   pause_before_cycle?: boolean; run_id?: string;
 };
 export type ContinuousControl =
-  | { control: "pause" | "resume" | "stop_after_cycle" | "end_now"; payload?: Record<string, never> }
+  | { control: "pause" | "resume" | "recover_stalled" | "stop_after_cycle" | "end_now"; payload?: Record<string, never> }
   | { control: "override_opportunity"; payload: { opportunity_id: string } }
   | { control: "change_limits"; payload: { max_cycles?: number; max_runtime_seconds?: number; per_mission_attempts?: number; per_cycle_runtime_seconds?: number } };
 
