@@ -4,6 +4,59 @@ Loop is a small Tauri + React desktop interface for the Python self-development
 engine. The app lets you select a repository, describe a goal, watch the loop, and
 optionally open the accepted changes as a pull request.
 
+## Continuous improvement (V4)
+
+Mission Control offers two explicit paths. **One-time mission** preserves the V3
+flow described below. **Continuous improvement** runs a bounded cycle that
+observes available product evidence, ranks supported opportunities, selects one
+improvement with a recorded rationale, executes it through the existing V3 agent
+team, evaluates the result, refreshes evidence, and repeats only when safe.
+
+The desktop setup recommends three budgets so users do not need to guess:
+
+- **Quick** — 2 cycles, 30 minutes total, and 2 implementation attempts per V3
+  mission. It is a good first pass and produces the smallest review.
+- **Balanced** — 5 cycles, 2 hours, and 3 attempts per mission. This is the
+  default recommendation for most product work and a medium review.
+- **Thorough** — 10 cycles, 6 hours, and 5 attempts per mission. Use it only with
+  healthy validation and enough time to review a larger change set.
+- **Custom** — 1–50 cycles, 10 minutes–24 hours, and 1–20 attempts per mission.
+  The UI restates the stop rule in plain language before starting.
+
+These are maximums, not a promise that Loop will use the whole budget. It stops
+earlier when no credible supported improvement remains, a regression or blocker
+needs a person, a human approval boundary is reached, or the user pauses, requests
+stop after the current cycle, or ends the run. Global cycle/time budgets remain
+separate from the per-mission V3 attempt limit.
+
+### Signals, decisions, and recovery
+
+Every continuous cycle checks three local sources: repository state, the configured
+test suite, and prior `.loop` reports (including outcomes, discoveries, and
+blockers). Optional product direction is sent as an explicit supplied signal with
+its provenance. Source availability, freshness, and diagnostics appear after
+observation. Prior-run evidence may be unavailable in a new repository without
+blocking other sources.
+
+The current desktop contract has no preflight source-discovery or source-ID
+selection request. The three engine-managed local sources are therefore visibly
+included and fixed in setup. External analytics are shown as unavailable and are
+never enabled or implied active. Adding an external connector requires a separate,
+explicit contract change.
+
+Opportunity selection stores supporting observation IDs, confidence, acceptance
+evidence, and rationale. Work still uses the V3 planner, assigned specialist,
+deterministic tester, UX review when required, and independent reviewer.
+Evaluation reports **Improved**, **Inconclusive**, or **Regressed**. Loop does not
+claim improvement before evaluation completes, and regression stops the run
+instead of reverting work or continuing automatically.
+
+Mission Control keeps the current outcome, reason, remaining budget, and next
+action prominent. Raw observations, V3 tasks, tests, reviews, changed files, agent
+activity, and diagnostics remain in labeled disclosures. Pause, resume,
+stop-after-cycle, and end-now are persisted controls; ending explains that partial
+local work is preserved.
+
 ## How V3 works
 
 One broad product goal becomes a bounded, reviewable engineering mission:
@@ -110,6 +163,11 @@ enabled, delivery may commit accepted changes, push only the current non-default
 branch, and create a pull request. The pull request remains awaiting human review:
 Loop stops in `awaiting_approval` and never merges or deploys it.
 
+Continuous desktop runs are local-only. They never modify secrets, enable external
+signals, expand beyond the selected repository, reset or clean partial work, or
+implicitly opt into delivery. PR preparation remains explicit and stops at human
+approval wherever a handoff is supported.
+
 To enable **Create a pull request when accepted**, make sure:
 
 - the GitHub CLI (`gh`) is installed and authenticated;
@@ -135,6 +193,19 @@ Events are persisted to `state.json` before they are sent over the JSON-lines
 bridge. Each event includes structured progress plus a Mission Control snapshot,
 so the UI never needs to parse agent prose and a disconnected client can recover
 from the persisted run. `.loop/` should remain ignored by Git.
+
+Continuous mode additionally persists:
+
+- `.loop/continuous-runs/<run-id>.json` — run limits, status, completed and active
+  cycle IDs, elapsed time, terminal reason, and control events used for recovery;
+- `.loop/improvement-cycles/<cycle-id>.json` — source coverage, normalized
+  observations, ranked opportunities, the selection rationale, nested V3 work,
+  evaluation evidence, and the continuation decision.
+
+Recoverable snapshots preserve completed history and the active safe boundary. A
+source failure retains a diagnostic without erasing successful evidence. Blocked,
+no-action, limit-reached, cancelled, regression, and approval states name why Loop
+stopped, what remains on disk, and the next safe action.
 
 ## Run
 
@@ -214,7 +285,13 @@ developer/test recovery, rejected-review follow-ups, blocked safety cases, limit
 exhaustion, reviewed delivery, and a bridge-driven journey ending at
 `awaiting_approval` with GitHub delivery mocked. Deterministic Mission Control
 fixtures in `app/src/lib/missionControlFixtures.json` cover planning, delegation,
-adaptive follow-up, blocked, and approval-ready states.
+adaptive follow-up, blocked, and approval-ready states, plus continuous setup,
+observing, deciding, working, evaluating, paused, completed, cycle/time limits,
+blocked, no-action, regression, cancellation, and approval-boundary states.
+For deterministic visual review, run the Vite app and append
+`?fixture=<state>` (for example, `?fixture=working`). The fixture catalog lists
+every supported state and the 320px, 768px, and 1440px review widths. Fixture
+controls are intentionally disabled so review cannot mutate a real run.
 
 Verify the desktop layers as well:
 

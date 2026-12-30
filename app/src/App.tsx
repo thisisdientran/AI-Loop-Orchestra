@@ -1,387 +1,143 @@
-import { useEffect, useMemo, useState } from "react";
-import type {
-  BridgeMessage,
-  LoopEvent,
-  LoopState,
-  MissionSnapshot,
-  ReviewResult,
-  SpecialistAgent,
-} from "./lib/loopApi";
-import { chooseRepository, openPullRequest, startLoop, subscribeToLoop } from "./lib/loopApi";
+import { useEffect, useRef, useState } from "react";
+import { CONTINUOUS_PRESETS, chooseRepository, controlContinuousRun, discoverSignalSources, listContinuousRuns, startLoop, subscribeToLoop, type BridgeMessage, type ContinuousLoopRequest, type ContinuousPresetId, type ContinuousSnapshot, type ImprovementCycle, type ImprovementOpportunity, type LoopEvent, type LoopState, type SignalSource, type ContinuousRunSummary } from "./lib/loopApi";
+import missionControlFixtures from "./lib/missionControlFixtures.json";
 
-const EMPTY_SNAPSHOT: MissionSnapshot = {
-  mission: { original_request: "", summary: "", created_at: "" },
-  tasks: [],
-  active_work: null,
-  agents: [],
-  discoveries: [],
-  blockers: [],
-  changes: [],
-  review_results: [],
-  ux_reviews: [],
+type Mode = "one_time" | "continuous";
+type Json = Record<string, unknown>;
+const LOCAL_SIGNALS = [
+  { id: "repository", label: "Repository state", reads: "Local Git changes and repository health", note: "Checked when the run starts" },
+  { id: "test_health", label: "Test health", reads: "The repository's configured local test suite", note: "Checked each cycle" },
+  { id: "prior_loop_runs", label: "Prior Loop outcomes", reads: "Persisted .loop reports, discoveries, and blockers", note: "Available when prior reports exist" },
+] as const;
+const TERMINAL_LABELS: Record<string, { title: string; next: string; tone: string }> = {
+  completed: { title: "Run complete", next: "Review the preserved local changes or start a new run.", tone: "good" },
+  cycle_limit: { title: "Cycle limit reached", next: "Review changes or resume with a larger cycle limit.", tone: "limit" },
+  runtime_limit: { title: "Time limit reached", next: "Review preserved work or resume with more time.", tone: "limit" },
+  blocking_failure: { title: "Run blocked", next: "Review diagnostics, resolve the cause, then retry safely.", tone: "bad" },
+  no_action: { title: "No supported improvement found", next: "Add stronger local evidence or refine the product direction.", tone: "neutral" },
+  regressed: { title: "Regression detected", next: "Review changes or ask the V3 team to fix them. Loop will not continue automatically.", tone: "bad" },
+  cancelled: { title: "Stopped by you", next: "Partial work and evidence remain on disk for review.", tone: "neutral" },
+  ended: { title: "Ended by you", next: "Partial work, completed evidence, and local changes remain on disk for review.", tone: "neutral" },
+  stopped: { title: "Stopped safely", next: "Completed cycle evidence and local changes are preserved.", tone: "neutral" },
+  awaiting_approval: { title: "Awaiting human approval", next: "Review the handoff. Loop will not merge or deploy it.", tone: "limit" },
 };
 
-const SUCCESS = new Set(["accepted", "awaiting_approval", "dry_run"]);
-
-function words(value: string) {
-  return value.replace(/_/g, " ");
-}
-
-function humanName(value: string) {
-  return words(value).replace(/\b\w/g, (letter) => letter.toUpperCase()).replace(/\bUx\b/g, "UX").replace(/\bUi\b/g, "UI");
-}
-
-function phaseStatusLabel(phase: string, status = "in_progress") {
-  if (phase === "ux_planning") return status === "completed" ? "UX planning complete" : "UX planning in progress";
-  if (phase === "ux_review") {
-    if (status === "accepted") return "Visual UX review accepted";
-    if (status === "rejected") return "Visual UX review changes requested";
-    return "Visual UX review in progress";
+function record(value: unknown): Json { return value && typeof value === "object" && !Array.isArray(value) ? value as Json : {}; }
+function text(value: unknown, fallback = "Not available") { return typeof value === "string" && value.trim() ? value : fallback; }
+function words(value: string) { return value.replace(/[._-]/g, " "); }
+function title(value: string) { return words(value).replace(/\b\w/g, (letter) => letter.toUpperCase()); }
+function minutes(seconds: number) { if (seconds < 60) return `${Math.max(0, Math.round(seconds))} sec`; if (seconds < 3600) return `${Math.ceil(seconds / 60)} min`; const hours = Math.floor(seconds / 3600); const mins = Math.ceil((seconds % 3600) / 60); return `${hours} hr${hours === 1 ? "" : "s"}${mins ? ` ${mins} min` : ""}`; }
+function evaluation(value: unknown) { const object = record(record(value).evaluation || value); return { classification: text(object.classification, "pending"), source: object }; }
+function activeMission(snapshot: ContinuousSnapshot) { return record(record(snapshot.nested_v3_work).mission) as Partial<LoopState>; }
+function phaseCopy(phase: string) { const map: Record<string, [string, string]> = { ready: ["Ready to observe", "Loop is preparing the first bounded cycle."], observing: ["Observing product signals", "Checking selected local evidence. No improvement has been chosen yet."], deciding: ["Choosing the next improvement", "Ranking supported opportunities and recording why one fits now."], working: ["Working with the V3 team", "The chosen improvement is now a bounded V3 mission."], evaluated: ["Evaluating this improvement", "Comparing acceptance evidence, tests, and independent review before continuing."], paused: ["Run paused", "The current safe boundary and all completed evidence are preserved."], completed: ["Continuous run finished", "Loop stopped at a safe, persisted boundary."] }; return map[phase] || ["Status unavailable", "Inspect diagnostics for the latest structured run state."]; }
+const fixtureName = new URLSearchParams(window.location.search).get("fixture");
+function fixtureSnapshot(name: string | null): ContinuousSnapshot | null {
+  if (!name || name === "setup") return null;
+  const fixtures = missionControlFixtures.continuous;
+  const snapshot = structuredClone(fixtures.base_snapshot) as unknown as ContinuousSnapshot;
+  const opportunity = snapshot.ranked_opportunities[0];
+  const decision = {
+    action: "improve", decided_at: "2026-12-30T08:03:00Z", opportunity_id: opportunity.id,
+    goal: { summary: opportunity.title }, reason_code: "highest_supported_rank",
+    rationale: { summary: "Local test evidence makes this the strongest bounded improvement now.", evidence_observation_ids: opportunity.source_observation_ids, confidence: opportunity.confidence, factors: { remaining_budget_fit: true } },
+  } as ContinuousSnapshot["selection"];
+  const evaluationResult = { classification: name === "regression" ? "regressed" : "improved", acceptance_evidence: [{ criterion: "Keyboard checks pass at narrow and wide viewports.", supported: name !== "regression", evidence_type: "proxy" }], summary: "Deterministic fixture evidence for visual review." };
+  snapshot.selection = decision;
+  if (name === "empty") { snapshot.phase = "ready"; snapshot.signal_coverage = []; snapshot.observations = []; snapshot.ranked_opportunities = []; snapshot.selection = null; }
+  else if (name === "observing") snapshot.phase = "observing";
+  else if (name === "deciding") snapshot.phase = "deciding";
+  else if (name === "working") { snapshot.phase = "working"; snapshot.nested_v3_work = { mission: { phase: "development", tasks: [{ id: "UI-1", priority: 1, title: opportunity.title, description: opportunity.description, acceptance_criteria: opportunity.acceptance_evidence, dependencies: [], status: "in_progress", assigned_specialist: "frontend", attempts: 1, discoveries: [], blockers: [], changed_files: [], ux_review_required: true }] } as unknown as LoopState }; }
+  else if (name === "evaluating") { snapshot.phase = "evaluated"; snapshot.evaluation = evaluationResult; }
+  else if (name === "paused") { snapshot.phase = "paused"; snapshot.run.status = "paused"; snapshot.run.terminal_reason = "pause requested by user"; snapshot.terminal_reason = snapshot.run.terminal_reason; }
+  else {
+    const terminal = (fixtures.terminal_states as Record<string, { status: string; terminal_reason: string; recoverable: boolean }>)[name];
+    if (!terminal) return null;
+    snapshot.phase = "completed"; snapshot.run.status = terminal.status; snapshot.run.terminal_reason = terminal.terminal_reason; snapshot.terminal_reason = terminal.terminal_reason; snapshot.recoverable = terminal.recoverable;
+    snapshot.evaluation = evaluationResult; snapshot.run.completed_cycles = name === "blocked" || name === "no_action" ? 0 : 1; snapshot.cycle_progress.completed = snapshot.run.completed_cycles;
+    const cycle = { cycle_id: "CYCLE-001", observed_at: "2026-12-30T08:01:00Z", status: "completed", sources: snapshot.signal_coverage, observations: snapshot.observations, opportunities: snapshot.ranked_opportunities, decision, evaluation: evaluationResult, next_step: { action: "review", reason: "The next proposal was not started because the run reached its safe boundary." } };
+    snapshot.history = snapshot.run.completed_cycles ? [cycle] : [];
+    snapshot.next_proposal = cycle.next_step;
   }
-
-  const completedLabels: Record<string, string> = {
-    "planning.completed": "Mission planning complete",
-    "development.completed": "Implementation complete",
-    "development.failed": "Implementation needs attention",
-    "testing.passed": "Validation passed",
-    "testing.failed": "Validation needs attention",
-    "reviewing.accepted": "Independent review accepted",
-    "reviewing.rejected": "Independent review changes requested",
-    "delivery.awaiting_approval": "Delivery awaiting approval",
-    "delivery.dry_run": "Delivery handoff preview complete",
+  return snapshot;
+}
+function snapshotFromEvent(message: Extract<BridgeMessage, { type: "continuous_event" }>, current: ContinuousSnapshot | null): ContinuousSnapshot {
+  const event = message.event; const cycle = event.cycle; const eventPhase = event.type.includes("observed") ? (cycle?.decision ? "deciding" : "observing") : event.type.includes("work_started") ? "working" : event.type.includes("evaluated") ? "evaluated" : event.type.includes("paused") ? "paused" : current?.phase || "ready";
+  const history = current?.history ? [...current.history] : [];
+  if (cycle) { const index = history.findIndex((item) => item.cycle_id === cycle.cycle_id); if (index >= 0) history[index] = cycle; else history.push(cycle); }
+  return {
+    schema_version: 1, mode: "continuous", run: event.run, phase: eventPhase,
+    signal_coverage: cycle?.sources || current?.signal_coverage || [], observations: cycle?.observations || current?.observations || [],
+    ranked_opportunities: cycle?.opportunities || current?.ranked_opportunities || [], selection: cycle?.decision || current?.selection || null,
+    cycle_progress: { completed: event.run.completed_cycles, limit: event.run.max_cycles, active_cycle_id: event.run.active_cycle_id },
+    nested_v3_work: cycle?.execution || current?.nested_v3_work || null, evaluation: cycle?.evaluation || current?.evaluation || null,
+    history, remaining_budget: event.remaining_budget, terminal_reason: event.run.terminal_reason,
+    next_proposal: cycle?.next_step || current?.next_proposal || null, recoverable: ["running", "paused"].includes(event.run.status),
   };
-  if (completedLabels[`${phase}.${status}`]) return completedLabels[`${phase}.${status}`];
+}
+function Brand() { return <div className="brand"><span className="brand-mark" aria-hidden="true">L</span><div><strong>Loop</strong><small>Mission Control</small></div></div>; }
+function Safety({ compact = false }: { compact?: boolean }) { return <div className={`safety-note ${compact ? "compact" : ""}`}><span aria-hidden="true">⌾</span><p><strong>Local workspace boundary</strong>Loop does not merge, deploy, reset, clean, modify secrets, enable external signals, or expand beyond this repository. PR preparation remains explicit opt-in and stops for human approval.</p></div>; }
 
-  const labels: Record<string, string> = {
-    planning: "Mission planning in progress",
-    development: "Implementation in progress",
-    testing: "Validation in progress",
-    reviewing: "Independent review in progress",
-    delivery: "Delivery handoff in progress",
-  };
-  return labels[phase] || `${humanName(phase)} ${status === "completed" ? "complete" : "in progress"}`;
+function App() {
+  const previewSnapshot = fixtureSnapshot(fixtureName);
+  const [mode, setMode] = useState<Mode>("continuous"); const [repo, setRepo] = useState(fixtureName ? "/workspace/example-product" : ""); const [goal, setGoal] = useState(""); const [direction, setDirection] = useState("");
+  const [preset, setPreset] = useState<ContinuousPresetId>("balanced"); const [cycles, setCycles] = useState(5); const [runtime, setRuntime] = useState(7200); const [attempts, setAttempts] = useState(3); const [perCycleRuntime, setPerCycleRuntime] = useState(3600); const [advanced, setAdvanced] = useState(false); const [sourceCatalog, setSourceCatalog] = useState<SignalSource[]>([]); const [selectedSignals, setSelectedSignals] = useState<string[]>(LOCAL_SIGNALS.map((item) => item.id)); const [preparePullRequest, setPreparePullRequest] = useState(false); const [pauseBeforeCycle, setPauseBeforeCycle] = useState(false); const [recoveryRuns, setRecoveryRuns] = useState<ContinuousRunSummary[]>([]); const [resumeRunId, setResumeRunId] = useState("");
+  const [running, setRunning] = useState(Boolean(previewSnapshot && previewSnapshot.run.status === "running")); const [selecting, setSelecting] = useState(false); const [error, setError] = useState(""); const [setupSaved, setSetupSaved] = useState(false); const [snapshot, setSnapshot] = useState<ContinuousSnapshot | null>(previewSnapshot); const [oneEvents, setOneEvents] = useState<LoopEvent[]>([]); const [oneResult, setOneResult] = useState<LoopState | null>(null); const errorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { let unlisten: (() => void) | undefined; subscribeToLoop((message: BridgeMessage) => {
+    if (message.type === "continuous_event") { setRunning(true); setSnapshot((current) => snapshotFromEvent(message, current)); }
+    if (message.type === "continuous_snapshot") setSnapshot(message.snapshot); if (message.type === "continuous_complete") { setSnapshot(message.snapshot); setRunning(false); } if (message.type === "event") setOneEvents((items) => [...items, message.event]); if (message.type === "complete") { setOneResult(message.state); setRunning(false); } if (message.type === "error") { setError(message.message); setRunning(false); }
+  }).then((fn) => { unlisten = fn; }).catch((cause) => { if (!fixtureName) setError(String(cause)); }); return () => unlisten?.(); }, []);
+  useEffect(() => { if (error) errorRef.current?.focus(); }, [error]);
+  useEffect(() => { if (fixtureName) return; try { const saved = JSON.parse(localStorage.getItem("loop.v4.setup") || "null"); if (!saved) return; if (typeof saved.repo === "string") setRepo(saved.repo); if (typeof saved.direction === "string") setDirection(saved.direction); if (typeof saved.preset === "string") setPreset(saved.preset); if (Array.isArray(saved.selectedSignals)) setSelectedSignals(saved.selectedSignals); if (typeof saved.preparePullRequest === "boolean") setPreparePullRequest(saved.preparePullRequest); if (typeof saved.pauseBeforeCycle === "boolean") setPauseBeforeCycle(saved.pauseBeforeCycle); } catch { /* saved setup is optional */ } }, []);
+  const selectRepo = async () => { setSelecting(true); setError(""); try { const selected = await chooseRepository(); if (selected) { setRepo(selected); const [sources, runs] = await Promise.all([discoverSignalSources(selected), listContinuousRuns(selected)]); setSourceCatalog(sources); setSelectedSignals(sources.filter((source) => source.available).map((source) => source.id)); setRecoveryRuns(runs.filter((run) => ["paused", "running"].includes(run.status))); } } catch (cause) { setError(`Could not open the repository picker: ${String(cause)}`); } finally { setSelecting(false); } };
+  const choosePreset = (id: ContinuousPresetId) => { setPreset(id); const item = CONTINUOUS_PRESETS.find((candidate) => candidate.id === id); if (item) { setCycles(item.max_cycles); setRuntime(item.max_runtime_seconds); setAttempts(item.per_mission_attempts); setPerCycleRuntime(Math.min(item.max_runtime_seconds, 3600)); } setAdvanced(id === "custom"); };
+  const saveSetup = () => { localStorage.setItem("loop.v4.setup", JSON.stringify({ repo, direction, preset, selectedSignals, preparePullRequest, pauseBeforeCycle })); setSetupSaved(true); };
+  const launch = async () => { if (!repo || running || (mode === "one_time" && !goal.trim())) return; setError(""); setSnapshot(null); setOneEvents([]); setOneResult(null); setRunning(true); try { if (mode === "one_time") await startLoop({ repo, mode, goal: goal.trim(), max_iterations: attempts, max_runtime_seconds: runtime, deliver: false }); else { const request: ContinuousLoopRequest = resumeRunId ? { repo, mode, preset, run_id: resumeRunId } : { repo, mode, preset, ...(preset === "custom" ? { max_cycles: cycles, max_runtime_seconds: runtime, per_mission_attempts: attempts, per_cycle_runtime_seconds: perCycleRuntime } : {}), selected_local_sources: selectedSignals, product_direction: direction.trim(), prepare_pull_request: preparePullRequest, pause_before_cycle: pauseBeforeCycle }; await startLoop(request); } } catch (cause) { setError(String(cause)); setRunning(false); } };
+  if (snapshot) return <ContinuousRun snapshot={snapshot} repo={repo} running={running} error={error} setSnapshot={setSnapshot} setRunning={setRunning} setError={setError} onNew={() => { setSnapshot(null); setRunning(false); }} preview={Boolean(fixtureName)} />;
+  if (running || oneResult || oneEvents.length) return <OneTimeRun repo={repo} goal={goal} running={running} events={oneEvents} result={oneResult} error={error} onNew={() => { setOneEvents([]); setOneResult(null); }} />;
+  const selected = CONTINUOUS_PRESETS.find((item) => item.id === preset); const validCustom = cycles >= 1 && cycles <= 50 && runtime >= 600 && runtime <= 86400 && attempts >= 1 && attempts <= 20; const canStart = Boolean(repo && !selecting && (mode === "continuous" ? validCustom : goal.trim()));
+  return <div className="setup-shell"><header className="app-header"><Brand /><span className="local-badge"><i /> Local workspace</span></header><main className="setup-main">
+    <section className="setup-intro"><span className="kicker">AUTONOMOUS ENGINEERING · V4</span><h1>Choose how Loop should help.</h1><p>Run one defined mission, or let Loop repeatedly observe local product signals, choose one supported improvement, use the V3 team, evaluate the result, and stop within your limits.</p></section>
+    <nav className="mode-switch" aria-label="Mission type"><label className={mode === "one_time" ? "selected" : ""}><input type="radio" name="mode" checked={mode === "one_time"} onChange={() => setMode("one_time")} /><span><strong>One-time mission</strong><small>Give the V3 team one specific outcome.</small></span></label><label className={mode === "continuous" ? "selected" : ""}><input type="radio" name="mode" checked={mode === "continuous"} onChange={() => setMode("continuous")} /><span><strong>Continuous improvement</strong><small>Observe → choose → work → evaluate, within a budget.</small></span></label></nav>
+    <section className="setup-card" aria-labelledby="setup-title"><div className="card-title"><div><span id="setup-title">{mode === "continuous" ? "Set up continuous improvement" : "Set up one-time mission"}</span><small>{mode === "continuous" ? "Balanced is recommended for most teams" : "Your existing V3 workflow"}</small></div><b>1</b></div>
+      <label>Repository <span>Required</span></label><button className={`repo-picker ${repo ? "selected" : ""}`} onClick={selectRepo} disabled={selecting}><span aria-hidden="true">▰</span><span><strong>{selecting ? "Opening picker…" : repo ? repo.split("/").pop() : "Choose a repository"}</strong><small>{repo || "All work stays inside this folder"}</small></span><b>Choose</b></button>
+      {mode === "continuous" && recoveryRuns.length > 0 && <label htmlFor="resume-run">Resume a paused run <span>Optional</span><select id="resume-run" value={resumeRunId} onChange={(event) => setResumeRunId(event.target.value)}><option value="">Start a new run</option>{recoveryRuns.map((run) => <option key={run.run_id} value={run.run_id}>{run.run_id} · {run.completed_cycles}/{run.max_cycles} cycles · {run.status}</option>)}</select></label>}
+      {mode === "one_time" ? <><label htmlFor="goal">What should the team accomplish? <span>Required</span></label><textarea id="goal" value={goal} onChange={(event) => setGoal(event.target.value)} placeholder="Describe the outcome and what good looks like…" rows={5} /><div className="field-grid"><NumberField id="one-attempts" label="Max attempts" value={attempts} min={1} max={20} set={setAttempts} /><NumberField id="one-runtime" label="Runtime (seconds)" value={runtime} min={30} max={86400} set={setRuntime} /></div></> : <>
+        <label htmlFor="direction">Product direction <span>Optional</span></label><textarea id="direction" value={direction} onChange={(event) => setDirection(event.target.value)} placeholder="For example: Make first-run setup easier for new teams." rows={3} />
+        <section className="setup-section" aria-labelledby="signals-heading"><div className="section-heading"><div><span>2</span><h2 id="signals-heading">Signals Loop will inspect</h2></div><small>Local sources only</small></div><div className="signal-options">{(sourceCatalog.length ? sourceCatalog : LOCAL_SIGNALS.map((signal) => ({ ...signal, kind: "local", available: true, observed_at: "", diagnostic: signal.note }))).map((signal) => <label key={signal.id} className={!signal.available ? "unavailable" : ""}><input type="checkbox" checked={selectedSignals.includes(signal.id)} disabled={!signal.available} onChange={(event) => setSelectedSignals((current) => event.target.checked ? [...current, signal.id] : current.filter((id) => id !== signal.id))} /><span><strong>{signal.label}</strong><small>{signal.diagnostic || "Ready to inspect."}</small></span><em>{signal.available ? (selectedSignals.includes(signal.id) ? "Included" : "Excluded") : "Unavailable"}</em></label>)}<label className="unavailable"><input type="checkbox" disabled /><span><strong>External product analytics</strong><small>No external connector is configured or enabled.</small></span><em>Not active</em></label></div><p className="contract-note">Loop only uses the local sources you select. Source availability is checked before the run and reported again in each cycle.</p></section>
+        <section className="setup-section" aria-labelledby="budget-heading"><div className="section-heading"><div><span>3</span><h2 id="budget-heading">Choose a run budget</h2></div><small>Loop may stop earlier</small></div><div className="preset-grid">{CONTINUOUS_PRESETS.map((item) => <label key={item.id} className={preset === item.id ? "selected" : ""}><input type="radio" name="preset" checked={preset === item.id} onChange={() => choosePreset(item.id)} /><span className="recommendation">{item.id === "balanced" ? "Recommended" : item.id === "quick" ? "Small review" : "Large review"}</span><strong>{item.label}</strong><b>{item.max_cycles} cycles · {minutes(item.max_runtime_seconds)} · {item.per_mission_attempts} attempts/mission</b><small>{item.guidance}</small></label>)}</div>
+          <details className="advanced" open={advanced} onToggle={(event) => setAdvanced(event.currentTarget.open)}><summary onClick={() => { if (!advanced) setPreset("custom"); }}>Custom limits</summary><p>Use this when you already understand the repository and your review capacity.</p><div className="field-grid"><NumberField id="cycles" label="Maximum cycles" value={cycles} min={1} max={50} set={setCycles} /><NumberField id="runtime" label="Total runtime (seconds)" value={runtime} min={600} max={86400} set={setRuntime} /><NumberField id="attempts" label="Attempts per V3 mission" value={attempts} min={1} max={20} set={setAttempts} /><NumberField id="per-cycle-runtime" label="Per-cycle limit (seconds)" value={perCycleRuntime} min={300} max={runtime} set={setPerCycleRuntime} /></div></details><label className="delivery-option"><input type="checkbox" checked={preparePullRequest} onChange={(event) => setPreparePullRequest(event.target.checked)} /><span><strong>Prepare a PR after an accepted cycle</strong><small>Explicit opt-in; Loop stops for human approval and never merges or deploys.</small></span></label><label className="delivery-option"><input type="checkbox" checked={pauseBeforeCycle} onChange={(event) => setPauseBeforeCycle(event.target.checked)} /><span><strong>Pause before each next cycle</strong><small>Review the previous cycle before Loop observes again.</small></span></label><p className="stop-summary"><strong>Stop rule:</strong> Loop can complete at most {cycles} cycle{cycles === 1 ? "" : "s"} over {minutes(runtime)}, with {attempts} V3 attempt{attempts === 1 ? "" : "s"} per mission and {minutes(perCycleRuntime)} per cycle. It stops earlier for no supported action, a blocker, regression, approval boundary, or your request.</p></section>
+      </>}
+      <section className="setup-section review" aria-labelledby="review-heading"><div className="section-heading"><div><span>{mode === "continuous" ? "4" : "2"}</span><h2 id="review-heading">Review and start</h2></div></div>{mode === "continuous" && <dl className="run-summary"><div><dt>Direction</dt><dd>{direction.trim() || "Use the strongest supported local evidence"}</dd></div><div><dt>Signals</dt><dd>{selectedSignals.length} local source{selectedSignals.length === 1 ? "" : "s"}; external signals off</dd></div><div><dt>Budget</dt><dd>{preset === "custom" ? "Custom" : selected?.label}: {cycles} cycles, {minutes(runtime)}, {attempts} attempts/mission</dd></div><div><dt>Expected review</dt><dd>{preparePullRequest ? "Accepted cycles can prepare a PR" : "Local-only; human review remains required"}</dd></div></dl>}<Safety />{error && <div className="error-banner" ref={errorRef} tabIndex={-1} role="alert"><strong>Could not start</strong><span>{error}</span></div>}{!repo && <p className="start-help" id="start-help">Choose a repository before starting.</p>}{!validCustom && mode === "continuous" && <p className="start-help" role="alert">Use 1–50 cycles, 10 minutes–24 hours, and 1–20 attempts.</p>}<div className="setup-actions">{mode === "continuous" && <button className="secondary-button" type="button" onClick={saveSetup}>{setupSaved ? "Setup saved" : "Save setup"}</button>}<button className="primary-button" disabled={!canStart || (mode === "continuous" && !selectedSignals.length)} aria-describedby={!repo ? "start-help" : undefined} onClick={launch}>{mode === "continuous" ? (resumeRunId ? "Resume run" : "Start observing") : "Launch mission"} <span aria-hidden="true">→</span></button></div></section>
+    </section>
+  </main></div>;
 }
 
-function uxReviewDecision(decision: string) {
-  if (decision === "accepted") return "Visual UX review accepted";
-  if (decision === "rejected") return "Visual UX review changes requested";
-  return `Visual UX review ${words(decision)}`;
+function NumberField({ id, label, value, min, max, set }: { id: string; label: string; value: number; min: number; max: number; set: (value: number) => void }) { return <div><label htmlFor={id}>{label}</label><input id={id} type="number" value={value} min={min} max={max} onChange={(event) => set(Number(event.target.value))} /></div>; }
+
+function ContinuousRun({ snapshot, repo, running: _running, error, setSnapshot, setRunning, setError, onNew, preview = false }: { snapshot: ContinuousSnapshot; repo: string; running: boolean; error: string; setSnapshot: (value: ContinuousSnapshot) => void; setRunning: (value: boolean) => void; setError: (value: string) => void; onNew: () => void; preview?: boolean }) {
+  const [confirmEnd, setConfirmEnd] = useState(false); const [controlPending, setControlPending] = useState(""); const [notice, setNotice] = useState(""); const confirmRef = useRef<HTMLButtonElement>(null); const dialogRef = useRef<HTMLElement>(null); const backgroundRef = useRef<HTMLDivElement>(null); const endRef = useRef<HTMLButtonElement>(null); const run = snapshot.run; const isPaused = snapshot.phase === "paused" || run.status === "paused"; const terminal = snapshot.phase === "completed" || Boolean(run.terminal_reason && !["running", "paused"].includes(run.status)); const chosen = snapshot.ranked_opportunities.find((item) => item.id === snapshot.selection?.opportunity_id) || snapshot.ranked_opportunities[0]; const [phaseTitle, phaseDescription] = phaseCopy(snapshot.phase); const terminalKind = run.status === "completed" && run.terminal_reason.includes("approval") ? "awaiting_approval" : run.status; const terminalCopy = TERMINAL_LABELS[terminalKind] || TERMINAL_LABELS[run.terminal_reason] || { title: title(run.status || "completed"), next: "Review the preserved evidence and choose the next safe action.", tone: "neutral" };
+  useEffect(() => { if (confirmEnd) confirmRef.current?.focus(); }, [confirmEnd]);
+  useEffect(() => { const background = backgroundRef.current; if (!background) return; if (confirmEnd) background.setAttribute("inert", ""); else background.removeAttribute("inert"); return () => background.removeAttribute("inert"); }, [confirmEnd]);
+  const closeConfirmation = () => { setConfirmEnd(false); requestAnimationFrame(() => endRef.current?.focus()); };
+  const apply = async (control: "pause" | "resume" | "stop_after_cycle" | "end_now") => { setControlPending(control); setError(""); if (control === "pause") setNotice("Pause requested. Loop will pause at the next safe boundary."); try { const next = await controlContinuousRun(repo, run.run_id, { control }); setSnapshot(next); if (control === "resume") { await startLoop({ repo, mode: "continuous", preset: run.preset, run_id: run.run_id }); setRunning(true); } else setRunning(next.run.status === "running"); if (control === "end_now") setConfirmEnd(false); } catch (cause) { setError(String(cause)); } finally { setControlPending(""); } };
+  const cycleNumber = Math.min(snapshot.cycle_progress.completed + (terminal ? 0 : 1), snapshot.cycle_progress.limit); const evalNow = evaluation(snapshot.evaluation); const mission = activeMission(snapshot); const taskList = Array.isArray(mission.tasks) ? mission.tasks : [];
+  return <div className="run-shell"><div ref={backgroundRef} aria-hidden={confirmEnd || undefined}><a className="skip-link" href="#current-cycle">Skip to current cycle</a><header className="run-header"><Brand /><div className="run-identity"><span className={`state-chip ${terminal ? terminalCopy.tone : isPaused ? "limit" : "live"}`}><i />{terminal ? terminalCopy.title : phaseTitle}</span><span>Cycle {cycleNumber || snapshot.cycle_progress.completed} of {snapshot.cycle_progress.limit} · {minutes(snapshot.remaining_budget.runtime_seconds)} left</span></div><div className="run-controls">{!terminal && <button onClick={() => apply(isPaused ? "resume" : "pause")} disabled={Boolean(controlPending) || preview}>{isPaused ? "Resume" : "Pause"}</button>}{!terminal && !isPaused && <button onClick={() => apply("stop_after_cycle")} disabled={Boolean(controlPending) || preview}>Stop after cycle</button>}{!terminal && <button ref={endRef} className="danger-button" onClick={() => setConfirmEnd(true)} disabled={preview}>End now</button>}</div></header><nav className="run-nav" aria-label="Run sections"><a href="#current-cycle">Overview</a><a href="#signals">Signals</a><a href="#cycle-details">Cycle details</a><a href="#history">History</a></nav><div className="sr-live" aria-live="polite">{notice || `${phaseTitle}. ${phaseDescription}`}</div>
+    <main className="run-main"><section className="run-banner" id="current-cycle" tabIndex={-1}><div><span className="kicker">{terminal ? "RUN OUTCOME" : `STEP ${snapshot.phase === "observing" ? "1" : snapshot.phase === "deciding" ? "2" : snapshot.phase === "working" ? "3" : "4"} OF 4`}</span><h1>{terminal ? terminalCopy.title : phaseTitle}</h1><p>{terminal ? text(snapshot.terminal_reason || run.terminal_reason, terminalCopy.next) : phaseDescription}</p></div><dl><div><dt>Repository</dt><dd>{repo.split("/").pop()}</dd></div><div><dt>Run</dt><dd>{run.run_id}</dd></div><div><dt>Remaining</dt><dd>{snapshot.remaining_budget.cycles} cycles · {minutes(snapshot.remaining_budget.runtime_seconds)}</dd></div></dl></section>{notice && <div className="notice" role="status">{notice}</div>}{error && <div className="error-banner" role="alert"><strong>Control could not be applied</strong><span>{error}</span></div>}
+      {terminal && <section className={`terminal-card ${terminalCopy.tone}`} role={["blocking_failure", "regressed", "runtime_limit", "cycle_limit"].includes(terminalKind) ? "alert" : "status"}><div className="result-icon" aria-hidden="true">{terminalCopy.tone === "good" ? "✓" : terminalCopy.tone === "bad" ? "!" : "■"}</div><div><h2>{terminalCopy.title}</h2><p><strong>Why Loop stopped:</strong> {text(snapshot.terminal_reason || run.terminal_reason, "The run reached a safe stopping point.")}</p><p><strong>What is preserved:</strong> {snapshot.history.length} cycle record{snapshot.history.length === 1 ? "" : "s"}, evaluation evidence, diagnostics, and local changes.</p><p><strong>Next safe action:</strong> {terminalCopy.next}</p></div><div className="terminal-actions">{terminalKind === "regressed" && <button>Ask V3 team to fix</button>}<button onClick={onNew}>Start a new run</button></div></section>}
+      {!terminal && <ChosenOpportunity chosen={chosen} selection={snapshot.selection} remaining={`${snapshot.remaining_budget.cycles} cycles and ${minutes(snapshot.remaining_budget.runtime_seconds)}`} />}
+      <div className="content-grid"><div className="primary-column">{snapshot.phase === "ready" && <BoundaryState title="No signals inspected yet" body="Loop is ready to begin observation. No opportunity or improvement claim exists yet." />}{snapshot.phase === "paused" && <BoundaryState title="Work is safely paused" body="Completed evidence and local changes are preserved. Resume continues from this safe boundary; ending keeps partial work on disk." />}{snapshot.phase === "observing" && <Observing snapshot={snapshot} />}{snapshot.phase === "deciding" && <Deciding snapshot={snapshot} />}{snapshot.phase === "working" && <Working snapshot={snapshot} tasks={taskList} />}{snapshot.phase === "evaluated" && <Evaluating value={snapshot.evaluation} />}{terminal && <><Impact snapshot={snapshot} /><NextProposal value={snapshot.next_proposal} /></>}<History cycles={snapshot.history} /></div><aside className="detail-column" aria-label="Run details"><section className="panel budget-card"><span className="kicker">RUN BUDGET</span><h2>{snapshot.remaining_budget.cycles} cycles left</h2><p>{minutes(snapshot.remaining_budget.runtime_seconds)} remaining · {snapshot.remaining_budget.per_mission_attempts} attempts per V3 mission</p><div className="budget-bar"><span style={{ width: `${Math.max(0, Math.min(100, (snapshot.remaining_budget.cycles / Math.max(1, snapshot.cycle_progress.limit)) * 100))}%` }} /></div></section><section className="panel"><span className="kicker">EVALUATION</span><h2>{evalNow.classification === "pending" ? "Not finished" : title(evalNow.classification)}</h2><p>{evalNow.classification === "pending" ? "Loop will not claim improvement before evaluation finishes." : "Result uses text and an icon as well as color."}</p></section><Safety compact /></aside></div>
+    </main></div>{confirmEnd && <div className="modal-backdrop" onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); closeConfirmation(); return; } if (event.key !== "Tab") return; const focusable = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])') || []); if (!focusable.length) { event.preventDefault(); return; } const first = focusable[0]; const last = focusable[focusable.length - 1]; if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); } else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); } }}><section ref={dialogRef} className="confirm-card" role="alertdialog" aria-modal="true" aria-labelledby="end-title" aria-describedby="end-description"><h2 id="end-title">End this run now?</h2><p id="end-description">Loop will stop at the next safe persistence boundary. Completed cycles, evidence, and any partial local changes remain on disk; nothing is reset or cleaned.</p><div><button ref={confirmRef} onClick={closeConfirmation}>Keep running</button><button className="danger-button" onClick={() => apply("end_now")}>End and preserve work</button></div></section></div>}</div>;
 }
 
-function time(value?: string) {
-  if (!value) return "";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "" : date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
+function BoundaryState({ title: heading, body }: { title: string; body: string }) { return <section className="panel" id="cycle-details"><span className="kicker">SAFE BOUNDARY</span><h2>{heading}</h2><p>{body}</p></section>; }
 
-function findings(review?: ReviewResult | null) {
-  if (!review) return "No independent review has completed yet.";
-  return Array.isArray(review.findings) ? review.findings.join(" · ") : review.findings || "Review completed with no findings.";
-}
-
-function eventLabel(event: LoopEvent) {
-  const subject = event.task_id ? `${event.task_id} · ` : "";
-  const labels: Record<string, string> = {
-    "planning.started": "Planner is inspecting the repository and shaping the backlog",
-    "planning.completed": "Plan created and prioritized",
-    "development.started": `${subject}Implementation started`,
-    "development.completed": `${subject}Implementation completed`,
-    "development.failed": `${subject}Implementation failed; follow-up queued`,
-    "testing.started": `${subject}Validation started`,
-    "testing.passed": `${subject}Validation passed`,
-    "testing.failed": `${subject}Validation failed; plan will adapt`,
-    "ux_planning.started": `${subject}UX Designer is inspecting the existing experience`,
-    "ux_planning.completed": `${subject}UX requirements prepared for the developer`,
-    "ux_review.started": `${subject}Visual UX review started`,
-    "ux_review.accepted": `${subject}Visual UX review accepted the implementation`,
-    "ux_review.rejected": `${subject}Visual UX review requested a fix`,
-    "task.completed": `${subject}Task completed`,
-    "reviewing.started": "Independent review started",
-    "reviewing.accepted": "Independent review accepted the change set",
-    "reviewing.rejected": "Review requested follow-up work",
-    "delivery.started": "Preparing the pull request handoff",
-    "delivery.awaiting_approval": "Pull request ready for human approval",
-    "delivery.dry_run": "Pull request handoff preview completed",
-  };
-  return labels[event.type] || `${words(event.phase)} · ${words(event.status)}`;
-}
-
-function Empty({ children }: { children: React.ReactNode }) {
-  return <div className="empty">{children}</div>;
-}
-
-function StatusIcon({ status }: { status: string }) {
-  if (status === "completed" || status === "passed" || status === "accepted") return <span className="status-icon success">✓</span>;
-  if (status === "in_progress" || status === "working" || status === "started") return <span className="status-icon working"><i /></span>;
-  if (status === "failed" || status === "blocked" || status === "rejected") return <span className="status-icon danger">!</span>;
-  return <span className="status-icon pending" />;
-}
-
-function AgentRow({ agent }: { agent: SpecialistAgent }) {
-  return (
-    <div className="agent-row">
-      <div className="avatar">{agent.name.slice(0, 2).toUpperCase()}</div>
-      <div className="agent-copy">
-        <strong>{agent.name}</strong>
-        <span>{agent.current_task_id || words(agent.role)}</span>
-      </div>
-      <span className={`agent-status ${agent.status}`}><i />{words(agent.status)}</span>
-    </div>
-  );
-}
-
-export default function App() {
-  const [repo, setRepo] = useState("");
-  const [goal, setGoal] = useState("");
-  const [iterations, setIterations] = useState(5);
-  const [runtime, setRuntime] = useState(900);
-  const [deliver, setDeliver] = useState(false);
-  const [selecting, setSelecting] = useState(false);
-  const [running, setRunning] = useState(false);
-  const [events, setEvents] = useState<LoopEvent[]>([]);
-  const [result, setResult] = useState<LoopState | null>(null);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    subscribeToLoop((message: BridgeMessage) => {
-      if (message.type === "event") setEvents((current) => [...current, message.event]);
-      if (message.type === "complete") {
-        setResult(message.state);
-        setRunning(false);
-      }
-      if (message.type === "error") {
-        setError(message.message);
-        setRunning(false);
-      }
-    }).then((cleanup) => { unlisten = cleanup; }).catch((cause) => setError(String(cause)));
-    return () => unlisten?.();
-  }, []);
-
-  const snapshot = useMemo<MissionSnapshot>(() => {
-    if (result) return result;
-    return [...events].reverse().find((event) => event.snapshot)?.snapshot || {
-      ...EMPTY_SNAPSHOT,
-      mission: { ...EMPTY_SNAPSHOT.mission, original_request: goal, summary: goal },
-    };
-  }, [events, goal, result]);
-
-  const tests = events.filter((event) => event.phase === "testing" && event.test_result);
-  const latestProgress = events[events.length - 1]?.progress;
-  const completed = result?.final_outcome?.completed_task_ids.length ?? latestProgress?.completed_tasks ?? snapshot.tasks.filter((task) => task.status === "completed").length;
-  const total = snapshot.tasks.length || latestProgress?.total_tasks || 0;
-  const percent = total ? Math.round((completed / total) * 100) : running ? 8 : 0;
-  const outcome = result?.final_outcome;
-  const prUrl = outcome?.pr_url || outcome?.delivery?.pr_url || [...events].reverse().find((event) => event.pr_url)?.pr_url;
-  const isComplete = Boolean(result);
-  const isSuccess = Boolean(result && SUCCESS.has(result.status));
-  const activeTask = snapshot.tasks.find((task) => task.id === snapshot.active_work?.task_id) || snapshot.tasks.find((task) => task.status === "in_progress");
-  const latestEvent = events[events.length - 1];
-  const activeEvent = snapshot.active_work
-    ? [...events].reverse().find((event) => event.phase === snapshot.active_work?.phase && (!snapshot.active_work.task_id || event.task_id === snapshot.active_work.task_id))
-    : latestEvent;
-  const activePhaseLabel = snapshot.active_work
-    ? phaseStatusLabel(snapshot.active_work.phase)
-    : activeEvent
-      ? phaseStatusLabel(activeEvent.phase, activeEvent.status)
-      : "Coordinator is selecting the next step";
-  const responsibleAgent = snapshot.active_work
-    ? snapshot.agents.find((agent) => agent.id === snapshot.active_work?.agent_id)?.name || humanName(snapshot.active_work.agent_id)
-    : activeEvent?.agent_id
-      ? snapshot.agents.find((agent) => agent.id === activeEvent.agent_id)?.name || humanName(activeEvent.agent_id)
-      : "Mission coordinator";
-  const latestUxReviewEvent = [...events].reverse().find((event) => event.phase === "ux_review" || event.type.startsWith("ux_review."));
-  const uxReviewInProgress = !snapshot.ux_reviews.length && running && (snapshot.active_work?.phase === "ux_review" || latestUxReviewEvent?.status === "started");
-  const showPendingUxReview = !snapshot.ux_reviews.length && (snapshot.tasks.some((task) => task.ux_review_required) || Boolean(latestUxReviewEvent));
-  const validationEvidenceCount = tests.length + snapshot.review_results.length + snapshot.ux_reviews.length + (showPendingUxReview ? 1 : 0);
-
-  async function selectRepo() {
-    setSelecting(true);
-    setError("");
-    try {
-      const selected = await chooseRepository();
-      if (selected) setRepo(selected);
-    } catch (cause) {
-      setError(`Could not open the repository picker: ${String(cause)}`);
-    } finally {
-      setSelecting(false);
-    }
-  }
-
-  async function run() {
-    if (!repo || !goal.trim() || running) return;
-    setError("");
-    setResult(null);
-    setEvents([]);
-    setRunning(true);
-    try {
-      await startLoop({ repo, goal: goal.trim(), max_iterations: iterations, max_runtime_seconds: runtime, deliver });
-    } catch (cause) {
-      setError(String(cause));
-      setRunning(false);
-    }
-  }
-
-  function reset() {
-    setResult(null);
-    setEvents([]);
-    setError("");
-  }
-
-  if (!running && !result && events.length === 0) {
-    return (
-      <main className="setup-shell">
-        <header className="app-header">
-          <div className="brand"><span className="brand-mark">L</span><div><strong>Loop</strong><small>Mission Control</small></div></div>
-          <span className="local-badge"><i /> Local workspace</span>
-        </header>
-        <section className="setup-hero">
-          <div className="hero-copy">
-            <span className="kicker">AUTONOMOUS ENGINEERING · V3</span>
-            <h1>Give the team a mission.</h1>
-            <p>Loop inspects your product, creates a prioritized plan, delegates to specialists, tests the work, and runs an independent review.</p>
-            <div className="boundary-list">
-              <div><span>01</span><p><strong>Autonomous, within bounds</strong>Iteration and runtime limits keep the team focused.</p></div>
-              <div><span>02</span><p><strong>You see the whole mission</strong>Plans, activity, evidence, blockers, and changes stay visible.</p></div>
-              <div><span>03</span><p><strong>Humans stay in control</strong>Loop never merges or deploys. A person must review and approve every PR.</p></div>
-            </div>
-          </div>
-          <section className="setup-card">
-            <div className="card-title"><span>New mission</span><small>Required fields</small></div>
-            <label>Repository</label>
-            <button className={`repo-picker ${repo ? "selected" : ""}`} onClick={selectRepo} disabled={selecting}>
-              <span className="folder-icon">▰</span>
-              <span><strong>{selecting ? "Opening picker…" : repo ? repo.split("/").slice(-1)[0] : "Choose a repository"}</strong><small>{repo || "Work stays inside this folder"}</small></span>
-              <b>Choose</b>
-            </button>
-            <label htmlFor="goal">What should the team accomplish?</label>
-            <textarea id="goal" value={goal} onChange={(event) => setGoal(event.target.value)} placeholder="Describe the product outcome, users, and what good looks like…" rows={5} />
-            <div className="limit-grid">
-              <div><label htmlFor="iterations">Max iterations</label><input id="iterations" type="number" min="1" max="20" value={iterations} onChange={(event) => setIterations(Math.max(1, Number(event.target.value)))} /></div>
-              <div><label htmlFor="runtime">Time limit</label><div className="input-suffix"><input id="runtime" type="number" min="30" value={runtime} onChange={(event) => setRuntime(Math.max(30, Number(event.target.value)))} /><span>sec</span></div></div>
-            </div>
-            <label className="delivery-option">
-              <input type="checkbox" checked={deliver} onChange={(event) => setDeliver(event.target.checked)} />
-              <span><strong>Prepare a pull request after acceptance</strong><small>Explicit opt-in. Creates a reviewed handoff; never merges or deploys.</small></span>
-            </label>
-            <div className="approval-note"><span>⌾</span><p><strong>Human approval boundary</strong>{deliver ? "The run will stop at “Awaiting approval” after creating the PR." : "Changes remain local. No commit, push, PR, merge, or deploy."}</p></div>
-            {error && <div className="error-banner" role="alert"><strong>Could not start the mission</strong><span>{error}</span></div>}
-            <button className="primary-button" disabled={!repo || !goal.trim() || selecting} onClick={run}>Launch mission <span>→</span></button>
-          </section>
-        </section>
-      </main>
-    );
-  }
-
-  return (
-    <main className="mission-shell">
-      <header className="mission-topbar">
-        <div className="brand compact"><span className="brand-mark">L</span><div><strong>Loop</strong><small>Mission Control</small></div></div>
-        <div className="run-meta"><span className={`run-state ${running ? "live" : isSuccess ? "success" : "stopped"}`}><i />{running ? "Mission in progress" : result?.status === "awaiting_approval" ? "Awaiting approval" : words(result?.status || "stopped")}</span>{result?.run_id && <code>{result.run_id}</code>}</div>
-      </header>
-
-      <section className="mission-banner">
-        <div><span className="kicker">{isComplete ? "MISSION RESULT" : "ORIGINAL REQUEST"}</span><h1>{snapshot.mission.summary || snapshot.mission.original_request || goal}</h1><p>{snapshot.mission.original_request || goal}</p></div>
-        <div className="progress-ring" style={{ "--progress": `${percent * 3.6}deg` } as React.CSSProperties}><span>{percent}%</span><small>{completed}/{total || "—"} tasks</small></div>
-      </section>
-
-      {error && (
-        <section className="failure-panel" role="alert">
-          <div><span className="failure-icon">!</span><div><strong>The mission connection stopped</strong><p>{error}</p><small>Your latest visible plan and activity are preserved below.</small></div></div>
-          <button onClick={run}>Retry mission</button>
-        </section>
-      )}
-
-      {isComplete && (
-        <section className={`outcome-panel ${isSuccess ? "accepted" : "blocked"}`}>
-          <div className="outcome-heading">
-            <span className="outcome-icon">{isSuccess ? "✓" : "!"}</span>
-            <div><span className="kicker">{result?.status === "awaiting_approval" ? "HANDOFF READY" : isSuccess ? "MISSION ACCEPTED" : "PARTIAL / BLOCKED"}</span><h2>{outcome?.summary || result?.terminal_reason}</h2></div>
-            {prUrl && <button className="primary-button small" onClick={() => openPullRequest(prUrl).catch((cause) => setError(String(cause)))}>Review pull request ↗</button>}
-          </div>
-          <div className="comparison-grid">
-            <div><span>Original request</span><p>{outcome?.original_request || snapshot.mission.original_request}</p></div>
-            <div><span>Final result</span><p>{outcome?.request_satisfied ? "Satisfied in full" : `${completed} of ${total} planned tasks completed`}</p><small>{outcome?.incomplete_task_ids.length ? `Incomplete: ${outcome.incomplete_task_ids.join(", ")}` : "All planned work completed"}</small></div>
-            <div><span>Independent review</span><p className={outcome?.review?.decision === "accepted" ? "good" : ""}>{outcome?.review ? words(outcome.review.decision) : "Not completed"}</p><small>{findings(outcome?.review)}</small></div>
-          </div>
-          {!isSuccess && <div className="diagnostics">
-            <div className="diagnostics-heading"><span className="kicker">RUN DIAGNOSTICS</span><strong>Why Loop stopped</strong><p>{result?.terminal_reason}</p></div>
-            <div className="diagnostics-grid">
-              <div><span>Blockers ({snapshot.blockers.length})</span>{snapshot.blockers.length ? <ul>{snapshot.blockers.map((item, index) => <li key={`${item.at}-${index}`}>{item.message}</li>)}</ul> : <p>None recorded.</p>}</div>
-              <div><span>Reviewer findings</span><p>{findings(outcome?.review)}</p></div>
-              <div><span>Discoveries ({snapshot.discoveries.length})</span>{snapshot.discoveries.length ? <ul>{snapshot.discoveries.map((item, index) => <li key={`${item.at}-${index}`}>{item.message}</li>)}</ul> : <p>None recorded.</p>}</div>
-              <div><span>Changed files ({snapshot.changes.length})</span>{snapshot.changes.length ? <ul>{snapshot.changes.map((item) => <li key={item.path}><code>{item.path}</code></li>)}</ul> : <p>None detected.</p>}</div>
-            </div>
-          </div>}
-          {result?.status === "awaiting_approval" && <div className="approval-strip"><span>⌾</span><p><strong>Human decision required</strong>Review the evidence and PR. Loop will not merge or deploy it.</p></div>}
-        </section>
-      )}
-
-      <div className="dashboard-grid">
-        <div className="main-column">
-          <section className="panel">
-            <div className="panel-heading"><div><span className="kicker">PRIORITIZED PLAN</span><h2>Task backlog</h2></div><span>{completed} of {total} complete</span></div>
-            {!snapshot.tasks.length ? <Empty>{running ? "The planner is inspecting the repository. The prioritized backlog will appear here." : "No tasks were produced."}</Empty> : (
-              <div className="task-list">{snapshot.tasks.map((task, index) => (
-                <article className={`task-row ${task.status}`} key={task.id}>
-                  <StatusIcon status={task.status} />
-                  <div className="task-body">
-                    <div className="task-title"><span>{String(index + 1).padStart(2, "0")}</span><strong>{task.title}</strong><code>{task.id}</code></div>
-                    <p>{task.description}</p>
-                    <div className="task-meta"><span className="role-tag">{words(task.assigned_specialist)}</span><span>P{task.priority}</span><span>{task.attempts} attempt{task.attempts === 1 ? "" : "s"}</span>{task.dependencies.length > 0 && <span>After {task.dependencies.join(", ")}</span>}</div>
-                    {task.status === "in_progress" && task.acceptance_criteria.length > 0 && <details><summary>Acceptance criteria</summary><ul>{task.acceptance_criteria.map((criterion) => <li key={criterion}>{criterion}</li>)}</ul></details>}
-                  </div>
-                </article>
-              ))}</div>
-            )}
-          </section>
-
-          <section className="panel">
-            <div className="panel-heading"><div><span className="kicker">LIVE ACTIVITY</span><h2>What the team is doing</h2></div>{running && <span className="live-label"><i /> Live</span>}</div>
-            {!events.length ? <Empty>Connecting to the team and waiting for the first activity…</Empty> : (
-              <div className="activity-list">{[...events].reverse().slice(0, 12).map((event) => (
-                <div className="activity-row" key={event.id}><StatusIcon status={event.status} /><div><strong>{eventLabel(event)}</strong><span>{event.agent_id ? words(event.agent_id) : words(event.phase)}{event.duration_seconds !== undefined ? ` · ${event.duration_seconds.toFixed(1)}s` : ""}</span></div><time>{time(event.at)}</time></div>
-              ))}</div>
-            )}
-          </section>
-
-          <section className="two-panels">
-            <div className="panel">
-              <div className="panel-heading"><div><span className="kicker">CHANGED FILES</span><h2>Change set</h2></div><span>{snapshot.changes.length}</span></div>
-              {!snapshot.changes.length ? <Empty>No file changes detected yet.</Empty> : <div className="file-list">{snapshot.changes.map((change) => <div key={change.path}><span>↳</span><code>{change.path}</code><small>{change.task_id}</small></div>)}</div>}
-            </div>
-            <div className="panel">
-              <div className="panel-heading"><div><span className="kicker">VALIDATION</span><h2>Tests & reviews</h2></div><span>{validationEvidenceCount} item{validationEvidenceCount === 1 ? "" : "s"}</span></div>
-              {!validationEvidenceCount ? <Empty>Validation evidence will appear after implementation.</Empty> : <div className="evidence-list">
-                {tests.map((test) => <div key={test.id}><StatusIcon status={test.test_result?.passed ? "passed" : "failed"} /><span><strong>{test.task_id || "Test suite"}</strong><small>{test.test_result?.passed ? "Passed" : "Failed"} · {time(test.at)}</small></span></div>)}
-                {showPendingUxReview && <div><StatusIcon status={uxReviewInProgress ? "in_progress" : "pending"} /><span><strong>{uxReviewInProgress ? "Visual UX review in progress" : "Visual UX review not yet available"}</strong><small>{uxReviewInProgress ? "The UI specialist is reviewing the implementation." : "Evidence will appear after the visual review begins."}</small></span></div>}
-                {snapshot.ux_reviews.map((review) => <div key={`ux-${review.at}`}><StatusIcon status={review.decision} /><span><strong>{uxReviewDecision(review.decision)}</strong><small>{findings(review)}</small></span></div>)}
-                {snapshot.review_results.map((review) => <div key={review.at}><StatusIcon status={review.decision} /><span><strong>Independent review</strong><small>{words(review.decision)} · {findings(review)}</small></span></div>)}
-              </div>}
-            </div>
-          </section>
-        </div>
-
-        <aside className="side-column">
-          <section className="panel active-card">
-            <span className="kicker">CURRENT ACTIVITY</span>
-            {running ? <><div className="active-pulse"><i /></div><h2>{activeTask?.title || (latestEvent ? eventLabel(latestEvent) : "Starting the mission")}</h2><p className="active-phase">{activePhaseLabel}</p><p className="active-agent">Responsible agent · {responsibleAgent}</p>{activeTask && <span className="active-task">{activeTask.id} · attempt {activeTask.attempts}</span>}</> : <><h2>{isSuccess ? "Work complete" : "Work stopped"}</h2><p>{result?.terminal_reason}</p></>}
-          </section>
-          <section className="panel">
-            <div className="panel-heading"><div><span className="kicker">SPECIALISTS</span><h2>Agent status</h2></div><span>{snapshot.agents.filter((agent) => agent.status === "working").length} active</span></div>
-            {!snapshot.agents.length ? <Empty>Specialists will appear after planning starts.</Empty> : <div className="agent-list">{snapshot.agents.map((agent) => <AgentRow agent={agent} key={agent.id} />)}</div>}
-          </section>
-          <section className="panel">
-            <div className="panel-heading"><div><span className="kicker">DISCOVERIES</span><h2>Learnings</h2></div><span>{snapshot.discoveries.length}</span></div>
-            {!snapshot.discoveries.length ? <Empty>No discoveries reported.</Empty> : <div className="note-list">{snapshot.discoveries.map((item, index) => <div key={`${item.at}-${index}`}><span>✦</span><p>{item.message}<small>{item.agent_id && words(item.agent_id)} {item.task_id && `· ${item.task_id}`}</small></p></div>)}</div>}
-          </section>
-          <section className="panel blocker-panel">
-            <div className="panel-heading"><div><span className="kicker">BLOCKERS</span><h2>Needs attention</h2></div><span>{snapshot.blockers.length}</span></div>
-            {!snapshot.blockers.length ? <Empty>No blockers. The mission is clear to proceed.</Empty> : <div className="note-list blockers">{snapshot.blockers.map((item, index) => <div key={`${item.at}-${index}`}><span>!</span><p>{item.message}<small>{item.agent_id && words(item.agent_id)} {item.task_id && `· ${item.task_id}`}</small></p></div>)}</div>}
-          </section>
-        </aside>
-      </div>
-      {!running && <footer className="mission-footer"><button className="secondary-button" onClick={reset}>Start another mission</button><span>Review and human approval are always required before merge or deploy.</span></footer>}
-    </main>
-  );
-}
+function ChosenOpportunity({ chosen, selection, remaining }: { chosen?: ImprovementOpportunity; selection?: ContinuousSnapshot["selection"]; remaining: string }) { if (!selection || selection.action !== "improve" || !chosen) return <section className="choice-card pending"><span className="choice-icon">○</span><div><span className="kicker">CURRENT OUTCOME</span><h2>No improvement chosen yet</h2><p>Loop is gathering and ranking evidence before any V3 work begins.</p></div></section>; return <section className="choice-card"><span className="choice-icon">✓</span><div><span className="kicker">CHOSEN IMPROVEMENT</span><h2>{chosen.title}</h2><p>{selection.rationale.summary} Expected evidence: {chosen.acceptance_evidence.join(" ") || "Acceptance evidence will be recorded."} Confidence {Math.round(selection.rationale.confidence * 100)}%; it fits the remaining {remaining}.</p></div></section>; }
+function Observing({ snapshot }: { snapshot: ContinuousSnapshot }) { const available = snapshot.signal_coverage.filter((source) => source.available).length; return <section className="panel" id="signals"><div className="panel-heading"><div><span className="kicker">OBSERVED EVIDENCE</span><h2>Signals found</h2></div><span>{available} of {snapshot.signal_coverage.length || 3} sources available</span></div>{!snapshot.signal_coverage.length ? <div className="empty-state"><strong>Checking selected local signals</strong><p>Findings will appear here. No improvement has been chosen yet.</p></div> : <div className="evidence-rows">{snapshot.signal_coverage.map((source) => <div key={source.id}><span className={`availability ${source.available ? "available" : "unavailable"}`}>{source.available ? "✓ Available" : "! Unavailable"}</span><div><strong>{source.label}</strong><p>{source.diagnostic || "Source checked successfully."}</p></div><time>{source.observed_at ? new Date(source.observed_at).toLocaleString() : "Pending"}</time></div>)}</div>}<details><summary>How Loop uses signals</summary><p>A finding becomes a candidate, not an automatic task. Loop needs supported evidence and a bounded acceptance check before the V3 team starts.</p></details></section>; }
+function Deciding({ snapshot }: { snapshot: ContinuousSnapshot }) { return <section className="panel" id="signals"><div className="panel-heading"><div><span className="kicker">RANKED OPPORTUNITIES</span><h2>What Loop could improve next</h2></div><span>{snapshot.ranked_opportunities.length} found</span></div>{snapshot.ranked_opportunities.map((item, index) => <article className={`opportunity ${item.id === snapshot.selection?.opportunity_id ? "chosen" : ""}`} key={item.id}><span>{index + 1}</span><div><h3>{item.title}</h3><p>{item.description}</p><small>{Math.round(item.confidence * 100)}% confidence · Priority {item.priority} · {item.acceptance_evidence.length} acceptance checks</small>{item.id !== snapshot.selection?.opportunity_id && <details><summary>Why deferred?</summary><p>Lower current rank, confidence, or fit with the remaining budget. It remains available for a refreshed future cycle.</p></details>}</div></article>)}</section>; }
+function Working({ snapshot, tasks }: { snapshot: ContinuousSnapshot; tasks: NonNullable<Partial<LoopState>["tasks"]> }) { const mission = activeMission(snapshot); return <section className="panel" id="cycle-details"><div className="panel-heading"><div><span className="kicker">ACTIVE V3 MISSION</span><h2>Team progress</h2></div><span>{text(mission.phase, "Starting")}</span></div>{!tasks.length ? <div className="empty-state"><strong>The V3 team is starting</strong><p>The planner, assigned specialist, tester, UX reviewer when required, and independent reviewer will appear here.</p></div> : <div className="task-list">{tasks.map((task) => <article key={task.id}><span className={`task-status ${task.status}`}>{task.status === "completed" ? "✓" : task.status === "in_progress" ? "●" : "○"}</span><div><h3>{task.title}</h3><p>{task.description}</p><small>{title(task.assigned_specialist)} · {task.attempts} attempt{task.attempts === 1 ? "" : "s"}</small></div></article>)}</div>}<details><summary>Show tests, reviews, changed files, and agent details</summary><p>{Array.isArray(mission.changes) ? mission.changes.length : 0} changed files · {Array.isArray(mission.review_results) ? mission.review_results.length : 0} reviews · {Array.isArray(mission.agents) ? mission.agents.length : 0} agents recorded.</p></details></section>; }
+function Evaluating({ value }: { value: unknown }) { const result = evaluation(value); const source = result.source; const checks = Array.isArray(source.acceptance_evidence) ? source.acceptance_evidence as Json[] : []; const symbol = result.classification === "improved" ? "✓" : result.classification === "regressed" ? "!" : "?"; return <section className={`panel evaluation ${result.classification}`} id="cycle-details"><div className="evaluation-title"><span>{symbol}</span><div><span className="kicker">EVALUATION RESULT</span><h2>{title(result.classification)}</h2><p>{result.classification === "pending" ? "Acceptance checks are still running. No improvement claim has been made." : result.classification === "improved" ? "Acceptance evidence, tests, and independent review support this result." : result.classification === "regressed" ? "Loop stopped continuation and preserved diagnostics for review." : "Proxy evidence is not enough to claim product improvement yet."}</p></div></div><div className="check-list">{checks.map((item, index) => <div key={index}><span>{item.supported ? "✓ Supported" : "○ Not supported"}</span><p>{text(item.criterion)}</p></div>)}</div><details><summary>Review implementation evidence and diagnostics</summary><pre>{JSON.stringify(source, null, 2)}</pre></details></section>; }
+function Impact({ snapshot }: { snapshot: ContinuousSnapshot }) { const counts = snapshot.history.reduce((all, cycle) => { const kind = evaluation(cycle).classification; all[kind] = (all[kind] || 0) + 1; return all; }, {} as Record<string, number>); return <section className="panel"><div className="panel-heading"><div><span className="kicker">IMPACT SUMMARY</span><h2>{snapshot.run.completed_cycles} completed cycles</h2></div></div><div className="metric-grid"><div><strong>{counts.improved || 0}</strong><span>Improved</span></div><div><strong>{counts.inconclusive || 0}</strong><span>Inconclusive</span></div><div><strong>{counts.regressed || 0}</strong><span>Regressed</span></div><div><strong>{minutes(snapshot.run.elapsed_runtime_seconds)}</strong><span>Time used</span></div></div></section>; }
+function History({ cycles }: { cycles: ImprovementCycle[] }) { return <section className="panel" id="history"><div className="panel-heading"><div><span className="kicker">IMPROVEMENT HISTORY</span><h2>Completed cycle evidence</h2></div><span>{cycles.length}</span></div>{!cycles.length ? <div className="empty-state"><p>No cycle has completed yet.</p></div> : <div className="history-list">{cycles.map((cycle, index) => { const chosen = cycle.opportunities.find((item) => item.id === cycle.decision?.opportunity_id); const result = evaluation(cycle); return <article key={cycle.cycle_id}><span className={`history-result ${result.classification}`}>{result.classification === "improved" ? "✓" : result.classification === "regressed" ? "!" : "?"}</span><div><small>Cycle {index + 1} · {title(result.classification)}</small><h3>{chosen?.title || (cycle.decision?.action === "no_action" ? "No supported improvement" : "Cycle evidence")}</h3><p>{cycle.decision?.rationale.summary || cycle.diagnostic || "Structured cycle evidence is preserved."}</p><details><summary>Show raw observations, evaluation, and diagnostics</summary><pre>{JSON.stringify({ sources: cycle.sources, observations: cycle.observations, evaluation: cycle.evaluation, next_step: cycle.next_step }, null, 2)}</pre></details></div></article>; })}</div>}</section>; }
+function NextProposal({ value }: { value: unknown }) { const proposal = record(value); if (!Object.keys(proposal).length) return null; return <section className="panel"><span className="kicker">WHAT'S NEXT</span><h2>{title(text(proposal.action, "Next proposal"))}</h2><p>{text(proposal.reason, "Not started because the run ended at its safe boundary.")}</p></section>; }
+function OneTimeRun({ repo, goal, running, events, result, error, onNew }: { repo: string; goal: string; running: boolean; events: LoopEvent[]; result: LoopState | null; error: string; onNew: () => void }) { const latest = result || [...events].reverse().find((item) => item.snapshot)?.snapshot; return <div className="run-shell"><header className="run-header"><Brand /><span className={`state-chip ${running ? "live" : result?.status === "accepted" ? "good" : "bad"}`}><i />{running ? "One-time mission in progress" : title(result?.status || "Stopped")}</span><button onClick={onNew}>New mission</button></header><main className="run-main"><section className="run-banner"><div><span className="kicker">ONE-TIME V3 MISSION</span><h1>{goal}</h1><p>{repo}</p></div></section>{error && <div className="error-banner" role="alert">{error}</div>}<section className="panel"><div className="panel-heading"><div><span className="kicker">PRIORITIZED PLAN</span><h2>V3 team progress</h2></div><span>{latest?.tasks?.filter((item) => item.status === "completed").length || 0} / {latest?.tasks?.length || 0}</span></div><div className="task-list">{latest?.tasks?.map((task) => <article key={task.id}><span className={`task-status ${task.status}`}>{task.status === "completed" ? "✓" : task.status === "in_progress" ? "●" : "○"}</span><div><h3>{task.title}</h3><p>{task.description}</p></div></article>)}</div></section><Safety /></main></div>; }
+export default App;
