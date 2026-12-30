@@ -64,6 +64,22 @@ export type ReviewResult = {
   at: string;
 };
 
+export type TokenUsageRecord = {
+  role: string; model: string; input_tokens: number; output_tokens: number;
+  total_tokens: number; cached_input_tokens: number; reused_context_tokens: number;
+  usage_source: "reported" | "estimated" | string; context_mode?: string;
+  sequence?: number; ok?: boolean; duration_seconds?: number;
+};
+export type QualityBenchmark = {
+  quality_score?: number; successful_work_per_1k_tokens?: number;
+  actual_tokens: number; baseline_tokens_estimate: number;
+  estimated_tokens_saved: number; estimated_savings_percent: number;
+  comparison_method: string;
+};
+export type StopGuidance = {
+  status: string; why: string; preserved: string; recoverable: boolean; next_action: string;
+};
+
 export type MissionSnapshot = {
   mission: Mission;
   tasks: LoopTask[];
@@ -74,6 +90,9 @@ export type MissionSnapshot = {
   changes: ChangeRecord[];
   review_results: ReviewResult[];
   ux_reviews: ReviewResult[];
+  token_usage?: TokenUsageRecord[];
+  quality_benchmark?: QualityBenchmark;
+  stop_guidance?: StopGuidance;
 };
 
 export type TestResult = { passed: boolean; summary: string };
@@ -211,6 +230,9 @@ export type ContinuousSnapshot = {
   remaining_budget: { cycles: number; runtime_seconds: number; per_mission_attempts: number };
   terminal_reason: string; next_proposal?: Record<string, unknown> | null;
   recoverable: boolean;
+  token_usage?: TokenUsageRecord[];
+  quality_benchmark?: QualityBenchmark;
+  stop_guidance?: StopGuidance;
 };
 export type ContinuousEvent = {
   type: string; at: string; run: ContinuousRun; cycle?: ImprovementCycle | null;

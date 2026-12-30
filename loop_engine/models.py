@@ -75,6 +75,10 @@ class RunState:
     context: dict[str, Any] = field(default_factory=dict)
     events: list[dict[str, Any]] = field(default_factory=list)
     terminal_reason: str = ""
+    stop_guidance: dict[str, Any] = field(default_factory=dict)
+    token_usage: list[dict[str, Any]] = field(default_factory=list)
+    quality_benchmark: dict[str, Any] = field(default_factory=dict)
+    context_mode: str = "balanced"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

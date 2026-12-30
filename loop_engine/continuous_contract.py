@@ -163,6 +163,16 @@ def continuous_snapshot(repo: Path, run_id: str) -> dict[str, Any]:
             cycles.append({"cycle_id": cycle_id, "status": "unavailable", "diagnostic": "Persisted cycle data could not be recovered."})
     current = next((item for item in reversed(cycles) if item.get("cycle_id") == state.active_cycle_id), None)
     latest = current or (cycles[-1] if cycles else None)
+    token_usage: list[dict[str, Any]] = []
+    quality_reports: list[dict[str, Any]] = []
+    for cycle in cycles:
+        mission = (cycle.get("execution") or {}).get("mission") or {}
+        token_usage.extend(mission.get("token_usage", []))
+        if mission.get("quality_benchmark"):
+            quality_reports.append(mission["quality_benchmark"])
+    actual = sum(int(item.get("total_tokens", 0)) for item in token_usage)
+    baseline = sum(int(item.get("baseline_tokens_estimate", 0)) for item in quality_reports)
+    saved = sum(int(item.get("estimated_tokens_saved", 0)) for item in quality_reports)
     remaining_seconds = max(0, int(state.max_runtime_seconds - state.elapsed_runtime_seconds))
     phase = "ready"
     if latest:
@@ -203,6 +213,21 @@ def continuous_snapshot(repo: Path, run_id: str) -> dict[str, Any]:
         "terminal_reason": state.terminal_reason,
         "next_proposal": (latest or {}).get("next_step"),
         "recoverable": state.status in {"running", "paused"},
+        "token_usage": token_usage,
+        "quality_benchmark": {
+            "actual_tokens": actual,
+            "baseline_tokens_estimate": max(actual, baseline),
+            "estimated_tokens_saved": saved,
+            "estimated_savings_percent": round(saved * 100 / baseline, 1) if baseline else 0,
+            "comparison_method": "Nested Loop runs aggregated from recorded usage",
+        },
+        "stop_guidance": {
+            "status": state.status,
+            "why": state.terminal_reason,
+            "preserved": "Cycle evidence, diagnostics, token logs, and local changes remain persisted.",
+            "recoverable": state.status in {"running", "paused", "cycle_limit", "runtime_limit", "blocking_failure"},
+            "next_action": "Review diagnostics and resume or start a smaller bounded run." if state.status != "completed" else "Review the completed cycle evidence.",
+        },
     }
 
 
