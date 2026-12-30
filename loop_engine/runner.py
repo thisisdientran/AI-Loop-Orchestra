@@ -23,7 +23,7 @@ class CommandRunner:
     def __init__(self, repo: Path, deadline: float, call_timeout_seconds: int | None = None):
         self.repo = repo
         self.deadline = deadline
-        configured = int(os.getenv("LOOP_AGENT_TIMEOUT_SECONDS", "600"))
+        configured = int(os.getenv("LOOP_AGENT_TIMEOUT_SECONDS", "180"))
         self.call_timeout_seconds = max(1, call_timeout_seconds or configured)
         self.last_usage: dict = {}
         self.last_error_kind = ""
