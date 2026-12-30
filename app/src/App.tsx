@@ -18,12 +18,54 @@ const EMPTY_SNAPSHOT: MissionSnapshot = {
   blockers: [],
   changes: [],
   review_results: [],
+  ux_reviews: [],
 };
 
 const SUCCESS = new Set(["accepted", "awaiting_approval", "dry_run"]);
 
 function words(value: string) {
   return value.replace(/_/g, " ");
+}
+
+function humanName(value: string) {
+  return words(value).replace(/\b\w/g, (letter) => letter.toUpperCase()).replace(/\bUx\b/g, "UX").replace(/\bUi\b/g, "UI");
+}
+
+function phaseStatusLabel(phase: string, status = "in_progress") {
+  if (phase === "ux_planning") return status === "completed" ? "UX planning complete" : "UX planning in progress";
+  if (phase === "ux_review") {
+    if (status === "accepted") return "Visual UX review accepted";
+    if (status === "rejected") return "Visual UX review changes requested";
+    return "Visual UX review in progress";
+  }
+
+  const completedLabels: Record<string, string> = {
+    "planning.completed": "Mission planning complete",
+    "development.completed": "Implementation complete",
+    "development.failed": "Implementation needs attention",
+    "testing.passed": "Validation passed",
+    "testing.failed": "Validation needs attention",
+    "reviewing.accepted": "Independent review accepted",
+    "reviewing.rejected": "Independent review changes requested",
+    "delivery.awaiting_approval": "Delivery awaiting approval",
+    "delivery.dry_run": "Delivery handoff preview complete",
+  };
+  if (completedLabels[`${phase}.${status}`]) return completedLabels[`${phase}.${status}`];
+
+  const labels: Record<string, string> = {
+    planning: "Mission planning in progress",
+    development: "Implementation in progress",
+    testing: "Validation in progress",
+    reviewing: "Independent review in progress",
+    delivery: "Delivery handoff in progress",
+  };
+  return labels[phase] || `${humanName(phase)} ${status === "completed" ? "complete" : "in progress"}`;
+}
+
+function uxReviewDecision(decision: string) {
+  if (decision === "accepted") return "Visual UX review accepted";
+  if (decision === "rejected") return "Visual UX review changes requested";
+  return `Visual UX review ${words(decision)}`;
 }
 
 function time(value?: string) {
@@ -48,6 +90,11 @@ function eventLabel(event: LoopEvent) {
     "testing.started": `${subject}Validation started`,
     "testing.passed": `${subject}Validation passed`,
     "testing.failed": `${subject}Validation failed; plan will adapt`,
+    "ux_planning.started": `${subject}UX Designer is inspecting the existing experience`,
+    "ux_planning.completed": `${subject}UX requirements prepared for the developer`,
+    "ux_review.started": `${subject}Visual UX review started`,
+    "ux_review.accepted": `${subject}Visual UX review accepted the implementation`,
+    "ux_review.rejected": `${subject}Visual UX review requested a fix`,
     "task.completed": `${subject}Task completed`,
     "reviewing.started": "Independent review started",
     "reviewing.accepted": "Independent review accepted the change set",
@@ -129,6 +176,24 @@ export default function App() {
   const isComplete = Boolean(result);
   const isSuccess = Boolean(result && SUCCESS.has(result.status));
   const activeTask = snapshot.tasks.find((task) => task.id === snapshot.active_work?.task_id) || snapshot.tasks.find((task) => task.status === "in_progress");
+  const latestEvent = events[events.length - 1];
+  const activeEvent = snapshot.active_work
+    ? [...events].reverse().find((event) => event.phase === snapshot.active_work?.phase && (!snapshot.active_work.task_id || event.task_id === snapshot.active_work.task_id))
+    : latestEvent;
+  const activePhaseLabel = snapshot.active_work
+    ? phaseStatusLabel(snapshot.active_work.phase)
+    : activeEvent
+      ? phaseStatusLabel(activeEvent.phase, activeEvent.status)
+      : "Coordinator is selecting the next step";
+  const responsibleAgent = snapshot.active_work
+    ? snapshot.agents.find((agent) => agent.id === snapshot.active_work?.agent_id)?.name || humanName(snapshot.active_work.agent_id)
+    : activeEvent?.agent_id
+      ? snapshot.agents.find((agent) => agent.id === activeEvent.agent_id)?.name || humanName(activeEvent.agent_id)
+      : "Mission coordinator";
+  const latestUxReviewEvent = [...events].reverse().find((event) => event.phase === "ux_review" || event.type.startsWith("ux_review."));
+  const uxReviewInProgress = !snapshot.ux_reviews.length && running && (snapshot.active_work?.phase === "ux_review" || latestUxReviewEvent?.status === "started");
+  const showPendingUxReview = !snapshot.ux_reviews.length && (snapshot.tasks.some((task) => task.ux_review_required) || Boolean(latestUxReviewEvent));
+  const validationEvidenceCount = tests.length + snapshot.review_results.length + snapshot.ux_reviews.length + (showPendingUxReview ? 1 : 0);
 
   async function selectRepo() {
     setSelecting(true);
@@ -286,9 +351,11 @@ export default function App() {
               {!snapshot.changes.length ? <Empty>No file changes detected yet.</Empty> : <div className="file-list">{snapshot.changes.map((change) => <div key={change.path}><span>↳</span><code>{change.path}</code><small>{change.task_id}</small></div>)}</div>}
             </div>
             <div className="panel">
-              <div className="panel-heading"><div><span className="kicker">VALIDATION</span><h2>Tests & reviews</h2></div><span>{tests.filter((test) => test.test_result?.passed).length}/{tests.length}</span></div>
-              {!tests.length && !snapshot.review_results.length ? <Empty>Validation evidence will appear after implementation.</Empty> : <div className="evidence-list">
+              <div className="panel-heading"><div><span className="kicker">VALIDATION</span><h2>Tests & reviews</h2></div><span>{validationEvidenceCount} item{validationEvidenceCount === 1 ? "" : "s"}</span></div>
+              {!validationEvidenceCount ? <Empty>Validation evidence will appear after implementation.</Empty> : <div className="evidence-list">
                 {tests.map((test) => <div key={test.id}><StatusIcon status={test.test_result?.passed ? "passed" : "failed"} /><span><strong>{test.task_id || "Test suite"}</strong><small>{test.test_result?.passed ? "Passed" : "Failed"} · {time(test.at)}</small></span></div>)}
+                {showPendingUxReview && <div><StatusIcon status={uxReviewInProgress ? "in_progress" : "pending"} /><span><strong>{uxReviewInProgress ? "Visual UX review in progress" : "Visual UX review not yet available"}</strong><small>{uxReviewInProgress ? "The UI specialist is reviewing the implementation." : "Evidence will appear after the visual review begins."}</small></span></div>}
+                {snapshot.ux_reviews.map((review) => <div key={`ux-${review.at}`}><StatusIcon status={review.decision} /><span><strong>{uxReviewDecision(review.decision)}</strong><small>{findings(review)}</small></span></div>)}
                 {snapshot.review_results.map((review) => <div key={review.at}><StatusIcon status={review.decision} /><span><strong>Independent review</strong><small>{words(review.decision)} · {findings(review)}</small></span></div>)}
               </div>}
             </div>
@@ -298,7 +365,7 @@ export default function App() {
         <aside className="side-column">
           <section className="panel active-card">
             <span className="kicker">CURRENT ACTIVITY</span>
-            {running ? <><div className="active-pulse"><i /></div><h2>{activeTask?.title || (events.length ? eventLabel(events[events.length - 1]) : "Starting the mission")}</h2><p>{snapshot.active_work ? `${words(snapshot.active_work.phase)} · ${words(snapshot.active_work.agent_id)}` : "Coordinator is selecting the next step"}</p>{activeTask && <span className="active-task">{activeTask.id} · attempt {activeTask.attempts}</span>}</> : <><h2>{isSuccess ? "Work complete" : "Work stopped"}</h2><p>{result?.terminal_reason}</p></>}
+            {running ? <><div className="active-pulse"><i /></div><h2>{activeTask?.title || (latestEvent ? eventLabel(latestEvent) : "Starting the mission")}</h2><p className="active-phase">{activePhaseLabel}</p><p className="active-agent">Responsible agent · {responsibleAgent}</p>{activeTask && <span className="active-task">{activeTask.id} · attempt {activeTask.attempts}</span>}</> : <><h2>{isSuccess ? "Work complete" : "Work stopped"}</h2><p>{result?.terminal_reason}</p></>}
           </section>
           <section className="panel">
             <div className="panel-heading"><div><span className="kicker">SPECIALISTS</span><h2>Agent status</h2></div><span>{snapshot.agents.filter((agent) => agent.status === "working").length} active</span></div>

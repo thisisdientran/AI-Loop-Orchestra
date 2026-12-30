@@ -26,8 +26,8 @@ SPECIALIST_FOCUS = {
     "qa": "Focus on test coverage, reproducible checks, edge cases, and regression prevention.",
     "security": "Focus on safety boundaries, secrets, permissions, and secure failure behavior.",
     "docs": "Focus on accurate, concise user and developer documentation.",
+    "ux-designer": "Inspect the existing product experience, define clear user and visual requirements, and review implemented UI for usability, hierarchy, accessibility, and consistency.",
 }
-
 
 def now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -85,9 +85,16 @@ def task_from_plan(plan: dict[str, Any], index: int = 0) -> Task:
     specialist = plan.get("assigned_specialist", plan.get("specialist", "developer"))
     if not isinstance(specialist, str) or not specialist.strip():
         raise ValueError("planner assigned_specialist must be a non-empty string")
+    # Keep legacy plans compatible; the Planner is explicitly instructed to set
+    # this flag for UI-heavy work instead of inferring it from a role alone.
+    ux_review_required = plan.get("ux_review_required", plan.get("visual_review", False))
+    if not isinstance(ux_review_required, bool):
+        raise ValueError("planner ux_review_required must be a boolean")
+    ux_requirements = _string_list(plan.get("ux_requirements", []), "ux_requirements")
     return Task(
         title.strip(), description, criteria, id=task_id, priority=priority,
         dependencies=dependencies, assigned_specialist=specialist.strip(),
+        ux_review_required=ux_review_required, ux_requirements=ux_requirements,
     )
 
 
@@ -206,6 +213,7 @@ class LoopEngine:
             "blockers": self.state.blockers,
             "changes": self.state.changes,
             "review_results": self.state.review_results,
+            "ux_reviews": self.state.ux_reviews,
         })
         self.state.events.append(event)
         self._save()
@@ -339,6 +347,41 @@ class LoopEngine:
             self.specialist_commands.get("default", self.developer_command),
         )
 
+    def _requires_ux_review(self, task: dict[str, Any]) -> bool:
+        return bool(task.get("ux_review_required"))
+
+    def _run_ux_role(self, phase: str, task: dict[str, Any], context: dict[str, Any]) -> tuple[bool, dict[str, Any] | str]:
+        self._start_work(phase, "ux-designer", task)
+        self._event(phase, "started", task_id=task["id"], task=task)
+        ok, output, duration = self.runner.run(
+            "ux-designer",
+            self._command_for_specialist("ux-designer"),
+            self._prompt("UX/UI Designer", context),
+        )
+        validate_paths(self._changed_paths(), self.repo)
+        if not ok:
+            error = output[-4000:]
+            blocker = {"message": error, "task_id": task["id"], "agent_id": "ux-designer", "at": now()}
+            self.state.blockers.append(blocker)
+            task["blockers"].append(error)
+            self._event(phase, "failed", output=error, blocker=blocker, duration_seconds=duration)
+            self._end_work("ux-designer", "failed")
+            return False, error
+        try:
+            response = json_from_text(output)
+        except ValueError as exc:
+            error = str(exc)
+            blocker = {"message": error, "task_id": task["id"], "agent_id": "ux-designer", "at": now()}
+            self.state.blockers.append(blocker)
+            task["blockers"].append(error)
+            self._event(phase, "failed", output=output[-4000:], blocker=blocker, duration_seconds=duration)
+            self._end_work("ux-designer", "failed")
+            return False, error
+        self._record_agent_metadata(output, task, "ux-designer")
+        self._event(phase, "completed", output=output[-4000:], ux_result=response, duration_seconds=duration)
+        self._end_work("ux-designer")
+        return True, response
+
     def _git(self, *args: str) -> str:
         result = subprocess.run(["git", *args], cwd=self.repo, text=True, capture_output=True, check=True)
         # Preserve leading status columns; status parsing relies on them.
@@ -447,6 +490,7 @@ class LoopEngine:
             "blockers": self.state.blockers,
             "changes": self.state.changes,
             "review_results": self.state.review_results,
+            "ux_reviews": self.state.ux_reviews,
             "final_outcome": self.state.final_outcome,
             "changed_paths": changed_paths,
         }
@@ -510,7 +554,10 @@ class LoopEngine:
                         "Inspect the repository and break the goal into 1-5 small, ordered, useful tasks. "
                         "Return a JSON object with a mission_summary and a tasks array. Each task needs a stable id, "
                         "integer priority, title, description, acceptance_criteria, dependencies (task IDs), and "
-                        "assigned_specialist. Use one task only when the goal is already small."
+                        "assigned_specialist. For UI-heavy tasks, set ux_review_required to true and include initial "
+                        "ux_requirements when known; this adds a UX Designer planning pass and visual UX gate before "
+                        "the task can complete. Assign ux-designer to focused UX inspection/planning tasks. "
+                        "Use one task only when the goal is already small."
                     ),
                     "user_goal": self.goal,
                 }),
@@ -567,7 +614,35 @@ class LoopEngine:
                         "previous_test": self.state.context.get("last_test", "No test has run yet."),
                         "previous_review": self.state.context.get("last_review", "No review has run yet."),
                         "previous_developer_error": self.state.context.get("last_developer_error", "No developer failure has occurred."),
+                        "ux_requirements": self.state.task.get("ux_requirements", []),
                     }
+                    if self._requires_ux_review(self.state.task) and not self.state.task.get("ux_planning_completed"):
+                        ux_ok, ux_result = self._run_ux_role("ux_planning", self.state.task, {
+                            "user_goal": self.goal,
+                            "task": self.state.task,
+                            "instruction": (
+                                "Inspect the existing product experience before implementation. Define concise UX requirements "
+                                "for this UI-heavy task, including hierarchy, interaction behavior, accessibility, and visual consistency. "
+                                "Return JSON with ux_requirements (array of strings), discoveries, and blockers. Do not modify files."
+                            ),
+                        })
+                        if not ux_ok:
+                            self._reprioritize_task(self.state.task, str(ux_result), "ux_planning_failure")
+                            continue
+                        requirements = ux_result.get("ux_requirements", []) if isinstance(ux_result, dict) else []
+                        if not isinstance(requirements, list) or not all(isinstance(item, str) and item.strip() for item in requirements):
+                            error = "UX designer must return ux_requirements as a list of non-empty strings"
+                            self.state.blockers.append({"message": error, "task_id": self.state.task["id"], "agent_id": "ux-designer", "at": now()})
+                            self.state.task["blockers"].append(error)
+                            self._reprioritize_task(self.state.task, error, "ux_planning_invalid")
+                            continue
+                        self.state.task["ux_requirements"] = list(dict.fromkeys([
+                            *self.state.task.get("ux_requirements", []),
+                            *(item.strip() for item in requirements),
+                        ]))
+                        self.state.task["ux_planning_completed"] = True
+                        context["ux_requirements"] = self.state.task["ux_requirements"]
+                        self._remember(last_ux_requirements=self.state.task["ux_requirements"])
                     role_name = specialist.replace("-", " ").title()
                     context["specialist_role"] = specialist
                     context["specialist_focus"] = SPECIALIST_FOCUS.get(
@@ -621,6 +696,43 @@ class LoopEngine:
                         self.state.task["blockers"].append(blocker["message"])
                         self._reprioritize_task(self.state.task, blocker["message"], "test_failure")
                         continue
+
+                    if self._requires_ux_review(self.state.task):
+                        ux_ok, ux_result = self._run_ux_role("ux_review", self.state.task, {
+                            "user_goal": self.goal,
+                            "task": self.state.task,
+                            "ux_requirements": self.state.task.get("ux_requirements", []),
+                            "diff": self._diff_text()[-16000:],
+                            "tests": self.state.context.get("last_test", "No test has run yet."),
+                            "instruction": (
+                                "Visually review the implemented UI for this task. Inspect the changed UI source and any available "
+                                "screenshots or rendered evidence, and assess hierarchy, interaction clarity, accessibility, and consistency. "
+                                "Return JSON with decision (accept or reject), findings, discoveries, and blockers."
+                            ),
+                        })
+                        if not ux_ok:
+                            self._reprioritize_task(self.state.task, str(ux_result), "ux_review_failure")
+                            continue
+                        decision = str(ux_result.get("decision", ux_result.get("verdict", ""))).lower() if isinstance(ux_result, dict) else ""
+                        ux_accepted = decision in {"accept", "accepted", "approve", "approved"}
+                        ux_review = {
+                            "decision": "accepted" if ux_accepted else "rejected",
+                            "findings": (ux_result.get("findings", ux_result.get("summary", "")) if isinstance(ux_result, dict) else str(ux_result)),
+                            "reviewer": "ux-designer",
+                            "visual": True,
+                            "task_id": self.state.task["id"],
+                            "at": now(),
+                            "raw": ux_result,
+                        }
+                        self.state.ux_reviews.append(ux_review)
+                        self.state.task["ux_review"] = ux_review
+                        self._event("ux_review", "accepted" if ux_accepted else "rejected", task_id=self.state.task["id"], ux_review=ux_review)
+                        if not ux_accepted:
+                            finding = ux_review["findings"] or "The UX designer requested visual changes."
+                            self.state.blockers.append({"message": str(finding), "task_id": self.state.task["id"], "agent_id": "ux-designer", "at": now()})
+                            self.state.task["blockers"].append(str(finding))
+                            self._reprioritize_task(self.state.task, str(finding), "ux_review_rejected")
+                            continue
 
                     completed_index = self.state.current_task_index
                     self.state.task["status"] = "completed"

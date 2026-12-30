@@ -432,6 +432,36 @@ print(json.dumps({'tasks': [
             self.assertEqual((repo / "backend.txt").read_text(), "backend")
             self.assertEqual((repo / "ui.txt").read_text(), "ui")
 
+    def test_ui_task_runs_ux_planning_and_visual_review_before_completion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            (repo / "planner.py").write_text(
+                "import json; print(json.dumps({'tasks': [{'id': 'UI', 'title': 'Improve UI', 'description': 'Make the screen clearer', 'assigned_specialist': 'ui-specialist', 'ux_review_required': True}]}))\n",
+                encoding="utf-8",
+            )
+            (repo / "developer.py").write_text(
+                "from pathlib import Path; Path('ui.txt').write_text('improved')\n",
+                encoding="utf-8",
+            )
+            (repo / "ux.py").write_text(
+                "import json, sys; print(json.dumps({'decision': 'accept', 'findings': 'Clear hierarchy and accessible interaction'} if 'Visually review' in sys.stdin.read() else {'ux_requirements': ['Keep the primary action obvious', 'Preserve keyboard focus visibility']}))\n",
+                encoding="utf-8",
+            )
+            state = LoopEngine(
+                repo, "python3 planner.py", "python3 developer.py",
+                "python3 -c \"print('{\\\"decision\\\":\\\"accept\\\"}')\"",
+                "python3 -c \"pass\"", max_iterations=1, max_runtime_seconds=30,
+                specialist_commands={"ui-specialist": "python3 developer.py", "ux-designer": "python3 ux.py"},
+                goal="Improve the UI",
+            ).run()
+            self.assertEqual(state.status, "accepted", state.terminal_reason)
+            self.assertEqual(state.tasks[0]["ux_requirements"], ["Keep the primary action obvious", "Preserve keyboard focus visibility"])
+            self.assertEqual(len(state.ux_reviews), 1)
+            self.assertEqual(state.ux_reviews[0]["reviewer"], "ux-designer")
+            self.assertIn("ux_planning.completed", [event["type"] for event in state.events])
+            self.assertIn("ux_review.accepted", [event["type"] for event in state.events])
+
     def test_accepted_run_can_build_delivery_dry_run(self):
         with tempfile.TemporaryDirectory() as directory:
             repo = Path(directory)

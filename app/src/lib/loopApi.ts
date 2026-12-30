@@ -18,6 +18,8 @@ export type LoopTask = {
   dependencies: string[];
   status: "pending" | "in_progress" | "completed" | string;
   assigned_specialist: string;
+  ux_review_required?: boolean;
+  ux_requirements?: string[];
   attempts: number;
   discoveries: string[];
   blockers: string[];
@@ -71,6 +73,7 @@ export type MissionSnapshot = {
   blockers: MissionNote[];
   changes: ChangeRecord[];
   review_results: ReviewResult[];
+  ux_reviews: ReviewResult[];
 };
 
 export type TestResult = { passed: boolean; summary: string };
