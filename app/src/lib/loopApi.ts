@@ -81,6 +81,8 @@ export type StopGuidance = {
 };
 export type PreflightCheck = { id: string; status: "ready" | "blocked" | string; title: string; message: string; action?: string; detail?: string };
 export type PreflightResult = { ready: boolean; checks: PreflightCheck[]; note?: string };
+export type CodexStatus = { connected: boolean; version?: string; category?: string; message?: string };
+export type ChatMessage = { id: string; role: "user" | "assistant"; content: string; usage?: TokenUsageRecord };
 
 export type MissionSnapshot = {
   mission: Mission;
@@ -152,6 +154,8 @@ export type BridgeMessage =
   | { type: "continuous_event"; event: ContinuousEvent }
   | { type: "continuous_complete"; snapshot: ContinuousSnapshot }
   | { type: "continuous_snapshot"; snapshot: ContinuousSnapshot }
+  | { type: "planner_response"; request_id: string; ok: true; message: string; usage?: TokenUsageRecord; duration_seconds?: number }
+  | { type: "planner_error"; request_id: string; ok?: false; category: string; title: string; message: string; next_action?: string; usage?: TokenUsageRecord }
   | { type: "error"; message: string };
 export type ContinuousRunSummary = { run_id: string; status: string; updated_at: string; completed_cycles: number; max_cycles: number; terminal_reason: string };
 
@@ -269,6 +273,19 @@ export async function runPreflight(repo: string): Promise<PreflightResult> {
 
 export async function openCodexLogin(): Promise<void> {
   await invoke("open_codex_login");
+}
+
+export async function getCodexStatus(): Promise<CodexStatus> {
+  const response = await invoke<{ type: "codex_status"; status: CodexStatus }>("codex_status", { request: { action: "codex_status" } });
+  return response.status;
+}
+
+export async function startPlannerChat(request: { request_id: string; messages: ChatMessage[]; workspace?: string }): Promise<void> {
+  await invoke("start_planner_chat", { request });
+}
+
+export async function cancelPlannerChat(requestId: string): Promise<void> {
+  await invoke("cancel_planner_chat", { requestId });
 }
 
 export async function subscribeToLoop(handler: (message: BridgeMessage) => void): Promise<UnlistenFn> {

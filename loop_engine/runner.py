@@ -35,7 +35,7 @@ class CommandRunner:
         lowered = text.lower()
         if re.search(r"out of credits|insufficient credits|credit limit|quota", lowered):
             return "credits"
-        if re.search(r"authentication required|invalid token|not authenticated|login required|unauthorized", lowered):
+        if re.search(r"authentication required|auth required|invalid token|not authenticated|login required|unauthorized", lowered):
             return "authentication"
         return ""
 

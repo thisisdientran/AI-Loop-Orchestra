@@ -47,3 +47,18 @@ def run_preflight(repo: Path, find_codex: Callable[[], str]) -> dict[str, Any]:
         "checks": checks,
         "note": "Credits are verified when the first provider call starts; failures stop with a guided recovery action.",
     }
+
+
+def codex_status(find_codex: Callable[[], str]) -> dict[str, Any]:
+    """Check the official CLI connection without making a model request."""
+    try:
+        codex = find_codex()
+        version = subprocess.run([codex, "--version"], text=True, capture_output=True, timeout=5)
+        if version.returncode != 0:
+            return {"connected": False, "category": "codex", "message": "Codex was found but did not respond."}
+        login = subprocess.run([codex, "login", "status"], text=True, capture_output=True, timeout=5)
+        if login.returncode != 0:
+            return {"connected": False, "category": "authentication", "message": "Codex needs sign-in."}
+        return {"connected": True, "version": (version.stdout or version.stderr).strip().splitlines()[0]}
+    except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
+        return {"connected": False, "category": "codex", "message": "Codex CLI is not available."}
