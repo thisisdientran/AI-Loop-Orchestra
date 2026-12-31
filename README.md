@@ -1,8 +1,33 @@
 # AI-Loop-Orchestra
 
 Loop is a small Tauri + React desktop interface for the Python self-development
-engine. The app lets you select a repository, describe a goal, watch the loop, and
-optionally open the accepted changes as a pull request.
+engine. The current **2.0 release** starts with a focused Home experience: select a
+repository, talk with a read-only Planner through the official Codex CLI, and keep
+the conversation available between launches.
+
+## Loop 2.0
+
+Stage 2.0 is intentionally a conversation-first foundation. It includes:
+
+- a clean Home screen and first-launch welcome;
+- persistent Planner conversations and workspace selection;
+- compact conversation context and basic per-response token tracking;
+- real Codex login/status handling, cancellation, and friendly provider errors; and
+- a strict read-only Planner boundary.
+
+Workflows, worker agents, execution, pull-request delivery, merge, deployment, and
+secret management are not part of 2.0 yet. Those sections remain disabled in the
+desktop UI until a later approved stage.
+
+The 2.0 desktop flow is:
+
+1. Open Loop and complete the welcome screen.
+2. Choose an optional repository workspace.
+3. Enter a question or goal for Planner.
+4. Continue the conversation; responses and basic token usage are saved locally.
+
+Planner can clarify goals, scope, risks, alternatives, and success criteria. It
+does not edit files, run commands, dispatch agents, or claim that work was done.
 
 ## Continuous improvement (V4)
 
@@ -140,9 +165,9 @@ separates accepted, partial/blocked, limit-exhausted, and awaiting-approval stat
    npm run tauri dev
    ```
 
-The desktop bridge invokes the authenticated Codex CLI for the loop's planning,
-development, and review steps, so authenticated Codex access is required for the
-default role commands.
+The 2.0 desktop bridge invokes the authenticated Codex CLI for the read-only
+Planner conversation. Authenticated Codex access is required to receive Planner
+responses.
 
 The Tauri shell starts `loop_engine.bridge` with the selected repository as its
 working directory. The bridge emits JSON-lines progress events while retaining the
@@ -151,11 +176,14 @@ Rust toolchain and a bundled Python runtime/sidecar.
 
 ## Using the desktop app
 
-1. Select the repository you want Loop to work in.
-2. Enter a clear goal describing the change you want made.
-3. Configure the iteration and runtime limits to bound the loop's work.
-4. Choose whether to create a pull request when the work is accepted, then start
-   the loop and follow its progress in the app.
+For the current 2.0 Home experience:
+
+1. Choose an optional repository workspace.
+2. Enter a question or goal for Planner.
+3. Continue the conversation and use **Cancel** if a response needs to stop.
+
+The older V3/V4/V5 execution and delivery flows remain documented below for
+existing engine users, but are not exposed by the 2.0 Home UI.
 
 Normal runs stay local: Loop does not commit, push, merge, deploy, reset, clean, or
 open a pull request. Pull-request delivery is a separate, explicit opt-in. When
