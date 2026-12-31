@@ -96,8 +96,10 @@ def usage_record(
     *,
     model_route: dict[str, str] | None = None,
     prior_context_hashes: set[str] | None = None,
+    telemetry_output: str | None = None,
+    error_kind: str = "",
 ) -> dict[str, Any]:
-    reported = parse_reported_usage(output)
+    reported = parse_reported_usage(telemetry_output if telemetry_output is not None else output)
     prompt_tokens = estimate_tokens(prompt)
     output_tokens = estimate_tokens(output)
     if reported:
@@ -128,6 +130,7 @@ def usage_record(
         "context_hash": context_hash,
         "ok": ok,
         "duration_seconds": round(duration_seconds, 3),
+        "error_kind": error_kind,
     }
 
 

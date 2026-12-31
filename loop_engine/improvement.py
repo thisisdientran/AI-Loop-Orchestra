@@ -455,11 +455,16 @@ class V3MissionExecutor:
         reviewer_command: str, tester_command: str,
         specialist_commands: dict[str, str] | None = None,
         prepare_pull_request: bool = False,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
     ):
         self.repo = repo
         self.commands = (planner_command, developer_command, reviewer_command, tester_command)
         self.specialist_commands = specialist_commands
         self.prepare_pull_request = prepare_pull_request
+        self.progress_callback = progress_callback
+
+    def set_progress_callback(self, callback: Callable[[dict[str, Any]], None] | None) -> None:
+        self.progress_callback = callback
 
     def __call__(
         self, goal: dict[str, Any], max_attempts: int, runtime_seconds: int,
@@ -479,6 +484,7 @@ class V3MissionExecutor:
             max_runtime_seconds=max(1, runtime_seconds), goal=goal_text,
             specialist_commands=self.specialist_commands,
             deliver_changes=self.prepare_pull_request,
+            event_callback=self.progress_callback,
         )
         return engine.run()
 
@@ -669,6 +675,15 @@ class ContinuousImprovementCoordinator:
             raise ValueError("V3 mission executor must return structured run state")
         return result
 
+    def _mission_progress(self, event: dict[str, Any], cycle: ImprovementCycle) -> None:
+        """Persist and stream nested V3 progress while its provider call runs."""
+        if not isinstance(cycle.execution, dict):
+            cycle.execution = {"status": "started", "started_at": _now()}
+        cycle.execution["mission_progress"] = event
+        self.signal_service.store.save(cycle)
+        self._save()
+        self._emit("continuous.mission_event", cycle)
+
     def _evaluate(self, goal: dict[str, Any], mission: dict[str, Any]) -> dict[str, Any]:
         status = str(mission.get("status", "unknown"))
         tests = [
@@ -774,6 +789,8 @@ class ContinuousImprovementCoordinator:
             }
             self.signal_service.store.save(cycle)
             self._emit("continuous.cycle_work_started", cycle)
+            if hasattr(self.mission_executor, "set_progress_callback"):
+                self.mission_executor.set_progress_callback(lambda event: self._mission_progress(event, cycle))
             external_stop = self._sync_controls()
             if external_stop:
                 return self._stop(external_stop, self.state.terminal_reason or f"{external_stop} requested")

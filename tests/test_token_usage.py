@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from loop_engine.engine import LoopEngine
+from loop_engine.runner import CommandRunner
 from loop_engine.token_usage import parse_reported_usage, quality_benchmark, route_for
 
 
@@ -44,6 +45,28 @@ class TokenUsageTests(unittest.TestCase):
         )
         self.assertEqual(result["quality_score"], 1.0)
         self.assertGreater(result["estimated_tokens_saved"], 0)
+
+    def test_runner_does_not_feed_successful_stderr_logs_into_role_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            runner = CommandRunner(repo, __import__("time").monotonic() + 10)
+            ok, output, _ = runner.run(
+                "planner",
+                "python3 -c \"import sys; print('json answer'); print('MCP warning', file=sys.stderr)\"",
+                "prompt",
+            )
+            self.assertTrue(ok)
+            self.assertEqual(output, "json answer")
+
+    def test_runner_enforces_per_agent_timeout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            runner = CommandRunner(repo, __import__("time").monotonic() + 10, call_timeout_seconds=1)
+            ok, output, duration = runner.run("planner", "python3 -c \"import time; time.sleep(3)\"")
+            self.assertFalse(ok)
+            self.assertEqual(runner.last_error_kind, "timeout")
+            self.assertIn("timed out", output)
+            self.assertLess(duration, 2.5)
 
 
 if __name__ == "__main__":
