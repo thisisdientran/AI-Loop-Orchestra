@@ -1,0 +1,41 @@
+"""Cheap, non-token preflight checks used before a mission starts."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+from typing import Any, Callable
+
+
+def run_preflight(repo: Path, find_codex: Callable[[], str]) -> dict[str, Any]:
+    checks: list[dict[str, Any]] = []
+    repo_ok = repo.is_dir()
+    checks.append({
+        "id": "repository", "status": "ready" if repo_ok else "blocked",
+        "title": "Repository", "message": "Repository is available." if repo_ok else "Choose an existing repository.",
+        "action": "choose_repository" if not repo_ok else "none",
+    })
+    if not repo_ok:
+        return {"ready": False, "checks": checks}
+    try:
+        codex = find_codex()
+        result = subprocess.run([codex, "--version"], cwd=repo, text=True, capture_output=True, timeout=5)
+        version = (result.stdout or result.stderr).strip().splitlines()[0] if result.returncode == 0 else ""
+        ready = result.returncode == 0
+        checks.append({
+            "id": "codex", "status": "ready" if ready else "blocked", "title": "Codex",
+            "message": version or "Codex was found but did not respond to its version check.",
+            "action": "none" if ready else "repair_codex",
+        })
+    except (FileNotFoundError, OSError, subprocess.TimeoutExpired) as exc:
+        checks.append({
+            "id": "codex", "status": "blocked", "title": "Codex",
+            "message": "Loop cannot find a working Codex installation. Install or sign in to Codex, then retry.",
+            "detail": str(exc), "action": "repair_codex",
+        })
+    ready = all(item["status"] == "ready" for item in checks)
+    return {
+        "ready": ready,
+        "checks": checks,
+        "note": "Credits and account authentication are verified when the first provider call starts; failures stop with a guided recovery action.",
+    }

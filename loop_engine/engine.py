@@ -258,8 +258,19 @@ class LoopEngine:
         return output[-1000:]
 
     def _stop_guidance(self, status: str, reason: str) -> dict[str, Any]:
+        lowered = reason.lower()
+        category = "completed" if status in {"accepted", "awaiting_approval"} else "blocked"
+        title = "Run stopped safely"
+        if "credit" in lowered:
+            category, title = "credits", "Codex credits unavailable"
+        elif "auth" in lowered or "token" in lowered:
+            category, title = "authentication", "Codex sign-in required"
+        elif "timed out" in lowered or status == "timed_out":
+            category, title = "timeout", "Agent call timed out"
         guidance = {
             "status": status,
+            "category": category,
+            "title": title,
             "why": reason,
             "preserved": "Run state, diagnostics, token log, and local changes remain in the run folder.",
             "recoverable": status in {"max_iterations", "timed_out", "failed", "blocked", "rejected"},
@@ -273,7 +284,7 @@ class LoopEngine:
             guidance["next_action"] = "Review the remaining task and resume with a small additional iteration limit."
         elif status == "timed_out":
             guidance["next_action"] = "Reduce the goal or increase the runtime limit slightly, then resume."
-        elif "codex" in reason.lower() or "credit" in reason.lower() or "auth" in reason.lower():
+        elif "codex" in lowered or "credit" in lowered or "auth" in lowered:
             guidance["next_action"] = "Check Codex availability, authentication, and credits before retrying."
         elif status in {"blocked", "failed", "rejected"}:
             guidance["next_action"] = "Open the blocker details, fix the named issue, then retry the affected task."

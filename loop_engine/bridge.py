@@ -23,6 +23,7 @@ from .improvement import (
     TestHealthProvider,
     V3MissionExecutor,
 )
+from .preflight import run_preflight
 
 
 def find_codex(explicit: str | None = None) -> str:
@@ -142,6 +143,11 @@ def handle_request(request: dict[str, object]) -> int:
         emit("presets", presets=preset_catalog())
         return 0
     repo = _repo(request)
+    if action == "preflight":
+        explicit = request.get("codex_path")
+        finder = lambda: find_codex(explicit if isinstance(explicit, str) else None)
+        emit("preflight", preflight=run_preflight(repo, finder))
+        return 0
     if action == "signal_sources":
         emit("signal_sources", sources=discover_signal_sources(repo))
         return 0

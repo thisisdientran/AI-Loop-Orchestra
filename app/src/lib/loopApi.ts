@@ -77,8 +77,10 @@ export type QualityBenchmark = {
   comparison_method: string;
 };
 export type StopGuidance = {
-  status: string; why: string; preserved: string; recoverable: boolean; next_action: string;
+  status: string; category?: string; title?: string; why: string; preserved: string; recoverable: boolean; next_action: string;
 };
+export type PreflightCheck = { id: string; status: "ready" | "blocked" | string; title: string; message: string; action?: string; detail?: string };
+export type PreflightResult = { ready: boolean; checks: PreflightCheck[]; note?: string };
 
 export type MissionSnapshot = {
   mission: Mission;
@@ -258,6 +260,11 @@ export type ContinuousControl =
 export async function chooseRepository(): Promise<string | null> {
   const selected = await open({ directory: true, multiple: false, title: "Choose a repository" });
   return typeof selected === "string" ? selected : null;
+}
+
+export async function runPreflight(repo: string): Promise<PreflightResult> {
+  const response = await invoke<{ type: "preflight"; preflight: PreflightResult }>("preflight", { request: { action: "preflight", repo } });
+  return response.preflight;
 }
 
 export async function subscribeToLoop(handler: (message: BridgeMessage) => void): Promise<UnlistenFn> {
