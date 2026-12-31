@@ -267,6 +267,10 @@ export async function runPreflight(repo: string): Promise<PreflightResult> {
   return response.preflight;
 }
 
+export async function openCodexLogin(): Promise<void> {
+  await invoke("open_codex_login");
+}
+
 export async function subscribeToLoop(handler: (message: BridgeMessage) => void): Promise<UnlistenFn> {
   return listen<BridgeMessage>("loop-event", (event) => handler(event.payload));
 }

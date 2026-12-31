@@ -124,12 +124,26 @@ fn preflight(request: Value) -> Result<Value, String> {
     bridge_request(&request)
 }
 
+#[tauri::command]
+fn open_codex_login() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("osascript")
+            .args(["-e", "tell application \"Terminal\" to do script \"codex login\""])
+            .spawn()
+            .map_err(|error| format!("Could not open Codex sign-in: {error}"))?;
+        return Ok(());
+    }
+    #[cfg(not(target_os = "macos"))]
+    Err("Codex sign-in from Loop is currently supported on macOS only".to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![start_loop, control_continuous_run, recover_continuous_run, discover_signal_sources, list_continuous_runs, preflight])
+        .invoke_handler(tauri::generate_handler![start_loop, control_continuous_run, recover_continuous_run, discover_signal_sources, list_continuous_runs, preflight, open_codex_login])
         .run(tauri::generate_context!())
         .expect("error while running Loop");
 }

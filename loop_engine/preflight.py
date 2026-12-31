@@ -27,6 +27,14 @@ def run_preflight(repo: Path, find_codex: Callable[[], str]) -> dict[str, Any]:
             "message": version or "Codex was found but did not respond to its version check.",
             "action": "none" if ready else "repair_codex",
         })
+        if ready:
+            login = subprocess.run([codex, "login", "status"], cwd=repo, text=True, capture_output=True, timeout=5)
+            logged_in = login.returncode == 0
+            checks.append({
+                "id": "codex_auth", "status": "ready" if logged_in else "blocked", "title": "Codex sign-in",
+                "message": "Codex is signed in." if logged_in else "Codex needs sign-in before Loop can run agents.",
+                "action": "none" if logged_in else "sign_in",
+            })
     except (FileNotFoundError, OSError, subprocess.TimeoutExpired) as exc:
         checks.append({
             "id": "codex", "status": "blocked", "title": "Codex",
@@ -37,5 +45,5 @@ def run_preflight(repo: Path, find_codex: Callable[[], str]) -> dict[str, Any]:
     return {
         "ready": ready,
         "checks": checks,
-        "note": "Credits and account authentication are verified when the first provider call starts; failures stop with a guided recovery action.",
+        "note": "Credits are verified when the first provider call starts; failures stop with a guided recovery action.",
     }
