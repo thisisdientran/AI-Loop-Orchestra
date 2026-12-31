@@ -239,10 +239,11 @@ class ProductSignalService:
                 raw_items = provider.collect(self.repo)
                 if not isinstance(raw_items, list):
                     raise ValueError("provider result must be an array")
-                normalized = [
-                    self._normalize(provider_id, item, observed_at, item_index)
-                    for item_index, item in enumerate(raw_items)
-                ]
+                normalized = []
+                for item_index, item in enumerate(raw_items):
+                    if self._is_provider_noise(item):
+                        continue
+                    normalized.append(self._normalize(provider_id, item, observed_at, item_index))
                 observations.extend(normalized)
                 sources.append(SignalSource(
                     provider_id, provider_kind, provider_label, True, observed_at,
@@ -269,6 +270,21 @@ class ProductSignalService:
     def _provider_text(provider: Any, field: str, fallback: str) -> str:
         value = getattr(provider, field, fallback)
         return value.strip() if isinstance(value, str) and value.strip() else fallback
+
+    @staticmethod
+    def _is_provider_noise(raw: Any) -> bool:
+        if not isinstance(raw, dict):
+            return False
+        summary = raw.get("summary", "")
+        if not isinstance(summary, str):
+            return False
+        normalized = summary.lower()
+        markers = (
+            "out of credits", "insufficient credits", "authentication required",
+            "invalid token", "mcp server unavailable", "transport channel closed",
+            "workspace is out of credits",
+        )
+        return any(marker in normalized for marker in markers) or len(summary) > 2000
 
     def _normalize(self, source_id: str, raw: Any, observed_at: str, index: int) -> SignalObservation:
         if not isinstance(raw, dict):
