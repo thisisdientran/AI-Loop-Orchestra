@@ -23,7 +23,7 @@ from .improvement import (
     TestHealthProvider,
     V3MissionExecutor,
 )
-from .preflight import run_preflight
+from .preflight import codex_status, run_preflight
 
 
 def find_codex(explicit: str | None = None) -> str:
@@ -141,6 +141,19 @@ def handle_request(request: dict[str, object]) -> int:
     action = request.get("action", "start")
     if action == "presets":
         emit("presets", presets=preset_catalog())
+        return 0
+    if action == "codex_status":
+        explicit = request.get("codex_path")
+        finder = lambda: find_codex(explicit if isinstance(explicit, str) else None)
+        emit("codex_status", status=codex_status(finder))
+        return 0
+    if action == "planner_chat":
+        from .planner_chat import run_chat
+        try:
+            result = run_chat(request)
+            emit("planner_response" if result.get("ok") else "planner_error", request_id=request.get("request_id", ""), **result)
+        except Exception as exc:
+            emit("planner_error", request_id=request.get("request_id", ""), category="request", title="Planner request could not start", message=str(exc), next_action="Check the workspace and try again.")
         return 0
     repo = _repo(request)
     if action == "preflight":
