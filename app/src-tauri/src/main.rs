@@ -119,12 +119,17 @@ fn list_continuous_runs(request: Value) -> Result<Value, String> {
     bridge_request(&request)
 }
 
+#[tauri::command]
+fn preflight(request: Value) -> Result<Value, String> {
+    bridge_request(&request)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![start_loop, control_continuous_run, recover_continuous_run, discover_signal_sources, list_continuous_runs])
+        .invoke_handler(tauri::generate_handler![start_loop, control_continuous_run, recover_continuous_run, discover_signal_sources, list_continuous_runs, preflight])
         .run(tauri::generate_context!())
         .expect("error while running Loop");
 }
